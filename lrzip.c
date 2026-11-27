@@ -559,6 +559,7 @@ static bool dump_tmpoutfile(rzip_control *control)
 				dealloc(buf);
 				fatal_return(("Failed write in dump_tmpoutfile\n"), false);
 			}
+			control->out_dumped += num_written;
 		}
 
 		dealloc(buf);

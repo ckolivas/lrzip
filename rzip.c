@@ -1421,10 +1421,13 @@ void rzip_fd(rzip_control *control, int fd_in, int fd_out)
 	struct rzip_state *st;
 	struct statvfs fbuf;
 	struct stat s, s2;
-	i64 free_space;
+	i64 free_space, out_start;
 
 	if (!NO_MD5)
 		md5_init_ctx(&control->ctx);
+
+	/* Output counters persist across files written to stdout */
+	out_start = control->out_relofs + control->out_dumped;
 
 	st = calloc(1, sizeof(*st));
 	if (unlikely(!st))
@@ -1767,7 +1770,12 @@ retry:
 		tdiff = 1;
 	chunkmbs = (s.st_size / 1024 / 1024) / tdiff;
 
-	fstat(fd_out, &s2);
+	/* fd_out does not hold the archive when writing to stdout, so use
+	 * the number of bytes actually emitted instead. */
+	if (STDOUT)
+		s2.st_size = control->out_relofs + control->out_dumped - out_start;
+	else if (unlikely(fstat(fd_out, &s2)))
+		s2.st_size = 0;
 
 	print_maxverbose("matches=%u match_bytes=%u\n",
 	       (unsigned int)st->stats.matches, (unsigned int)st->stats.match_bytes);

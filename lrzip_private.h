@@ -483,6 +483,7 @@ struct rzip_control {
 	i64 out_len; // Total length of tmp_outbuf
 	i64 out_maxlen; // The largest the tmp_outbuf can be used
 	i64 out_relofs; // Relative tmp_outbuf offset when stdout has been flushed
+	i64 out_dumped; // Bytes dumped from the temporary outfile to stdout
 	uchar *tmp_inbuf;
 	i64 in_ofs;
 	i64 in_len;
