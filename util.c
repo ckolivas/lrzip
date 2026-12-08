@@ -460,6 +460,11 @@ bool lrz_crypt(const rzip_control *control, uchar *buf, i64 len, const uchar *sa
 	i64 N, M;
 	bool ret = false;
 
+	/* Ciphertext stealing needs at least one whole block; shorter
+	 * lengths would read and write before buf. */
+	if (unlikely(len < CBC_LEN))
+		failure_return(("Invalid length %"PRId64" in lrz_crypt (min %d)\n", len, CBC_LEN), false);
+
 	/* Generate unique key and IV for each block of data based on salt */
 	mlock(&aes_ctx, sizeof(aes_ctx));
 	mlock(key, HASH_LEN);
