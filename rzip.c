@@ -1284,7 +1284,7 @@ static void add_to_sslist(rzip_control *control, struct rzip_state *st)
 	if (unlikely(!node))
 		failure("Failed to calloc struct node in add_to_sslist\n");
 	node->data = st->ss;
-	node->prev = st->sslist;
+	node->prev = st->head;
 	st->head = node;
 }
 

@@ -565,18 +565,16 @@ static bool flush_tmpoutbuf(rzip_control *control)
 static bool dump_tmpoutfile(rzip_control *control)
 {
 	int fd_out = control->fd_out;
-	FILE *tmpoutfp;
 
 	if (unlikely(fd_out == -1))
 		fatal_return(("Failed: No temporary outfile created, unable to do in ram\n"), false);
-	/* flush anything not yet in the temporary file */
-	fsync(fd_out);
-	tmpoutfp = fdopen(fd_out, "r");
-	if (unlikely(tmpoutfp == NULL))
-		fatal_return(("Failed to fdopen out tmpfile\n"), false);
-	rewind(tmpoutfp);
+	/* Read the descriptor directly: an fdopen() stream per flushed block
+	 * was never closed and leaked each time. */
+	if (unlikely(lseek(fd_out, 0, SEEK_SET)))
+		fatal_return(("Failed to lseek fd_out in dump_tmpoutfile\n"), false);
 
 	if (!TEST_ONLY) {
+		ssize_t num_read;
 		char* buf;
 
 		print_verbose("Dumping temporary file to control->outFILE.\n");
@@ -586,29 +584,19 @@ static bool dump_tmpoutfile(rzip_control *control)
 		if (unlikely(!buf))
 			fatal_return(("Failed to allocate buffer in dump_tmpoutfile\n"), false);
 
-		while (1) {
-			ssize_t num_read, num_written;
-			num_read = fread(buf, 1, STDIO_TMPFILE_BUFFER_SIZE, tmpoutfp);
-			if (unlikely(num_read == 0)) {
-				if (ferror(tmpoutfp)) {
-					dealloc(buf);
-					fatal_return(("Failed read in dump_tmpoutfile\n"), false);
-				} else {
-					break; // must be at EOF
-				}
-			}
+		while ((num_read = read(fd_out, buf, STDIO_TMPFILE_BUFFER_SIZE)) > 0) {
+			ssize_t num_written = fwrite(buf, 1, num_read, control->outFILE);
 
-			num_written = fwrite(buf, 1, num_read, control->outFILE);
 			if (unlikely(num_written != num_read)) {
 				dealloc(buf);
 				fatal_return(("Failed write in dump_tmpoutfile\n"), false);
 			}
 			control->out_dumped += num_written;
 		}
-
 		dealloc(buf);
+		if (unlikely(num_read < 0))
+			fatal_return(("Failed read in dump_tmpoutfile\n"), false);
 		fflush(control->outFILE);
-		rewind(tmpoutfp);
 	}
 
 	if (unlikely(ftruncate(fd_out, 0)))
@@ -726,24 +714,37 @@ static bool read_tmpinmagic(rzip_control *control)
 	return true;
 }
 
+/* Write len bytes to fd, looping on short writes */
+static ssize_t write_all_fd(int fd, const char *buf, ssize_t len)
+{
+	ssize_t total = 0;
+
+	while (total < len) {
+		ssize_t ret = write_maxrw(fd, (void *)(buf + total), len - total);
+
+		if (ret <= 0)
+			return -1;
+		total += ret;
+	}
+	return total;
+}
+
 /* Read data from stdin into temporary inputfile */
 bool read_tmpinfile(rzip_control *control, int fd_in)
 {
-	FILE *tmpinfp;
 	char* buf;
 
 	if (fd_in == -1)
 		return false;
 	if (control->flags & FLAG_SHOW_PROGRESS)
 		fprintf(control->msgout, "Copying from stdin.\n");
-	tmpinfp = fdopen(fd_in, "w+");
-	if (unlikely(tmpinfp == NULL))
-		fatal_return(("Failed to fdopen in tmpfile\n"), false);
 
 	buf = malloc(STDIO_TMPFILE_BUFFER_SIZE);
 	if (unlikely(!buf))
 		fatal_return(("Failed to allocate buffer in read_tmpinfile\n"), false);
 
+	/* stdin stays on stdio as it may hold buffered input, but write the
+	 * descriptor directly rather than leaking an fdopen() stream. */
 	while (1) {
 		ssize_t num_read, num_written;
 		num_read = fread(buf, 1, STDIO_TMPFILE_BUFFER_SIZE, stdin);
@@ -756,7 +757,7 @@ bool read_tmpinfile(rzip_control *control, int fd_in)
 			}
 		}
 
-		num_written = fwrite(buf, 1, num_read, tmpinfp);
+		num_written = write_all_fd(fd_in, buf, num_read);
 		if (unlikely(num_written != num_read)) {
 			dealloc(buf);
 			fatal_return(("Failed write in read_tmpinfile\n"), false);
@@ -764,8 +765,8 @@ bool read_tmpinfile(rzip_control *control, int fd_in)
 	}
 
 	dealloc(buf);
-	fflush(tmpinfp);
-	rewind(tmpinfp);
+	if (unlikely(lseek(fd_in, 0, SEEK_SET)))
+		fatal_return(("Failed to lseek fd_in in read_tmpinfile\n"), false);
 	return true;
 }
 

@@ -433,7 +433,6 @@ struct hash_entry_wide {
 
 struct rzip_state {
 	void *ss;
-	struct node *sslist;
 	struct node *head;
 	struct level *level;
 	tag hash_index[256];
