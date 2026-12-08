@@ -40,6 +40,7 @@
 #endif
 
 #include <termios.h>
+#include <sys/mman.h>
 #ifdef HAVE_ENDIAN_H
 # include <endian.h>
 #elif HAVE_SYS_ENDIAN_H
@@ -84,6 +85,7 @@ static void usage(bool compat)
 	print_output("	-e, --encrypt[=password] password protected encryption on compression\n");
 	print_output("				default: AES-256-GCM + PBKDF2 (not 0.6-readable)\n");
 	print_output("	--legacy-encrypt	with -e, write 0.6-compatible AES-128-CBC (weaker)\n");
+	print_output("	--passphrase-file=FILE	as -e, reading the password from the first line of FILE\n");
 	print_output("	-h, -?, --help		show help\n");
 	print_output("	-H, --hash		display md5 hash integrity information\n");
 	print_output("	-i, --info		show compressed file information\n");
@@ -272,8 +274,34 @@ static struct option long_options[] = {
 	{"zpaq",	no_argument,	0,	'z'},
 	{"fast",	no_argument,	0,	'1'},
 	{"best",	no_argument,	0,	'9'},
+	{"passphrase-file",	required_argument,	0,	'G'},
 	{0,	0,	0,	0},
 };
+
+/* Read a password from the first line of path for --passphrase-file */
+static char *read_passphrase_file(rzip_control *control, const char *path)
+{
+	char *pass;
+	size_t len;
+	FILE *fp;
+
+	pass = calloc(PASS_LEN, 1);
+	if (unlikely(!pass))
+		fatal("Failed to allocate passphrase buffer\n");
+	fp = fopen(path, "r");
+	if (unlikely(!fp))
+		fatal("Failed to open passphrase file %s\n", path);
+	if (unlikely(!fgets(pass, PASS_LEN - SALT_LEN, fp)))
+		pass[0] = '\0';
+	fclose(fp);
+	len = strlen(pass);
+	while (len && (pass[len - 1] == '\n' || pass[len - 1] == '\r'))
+		pass[--len] = '\0';
+	if (unlikely(!len))
+		failure("Empty passphrase in %s\n", path);
+	mlock(pass, PASS_LEN);
+	return pass;
+}
 
 static void set_stdout(struct rzip_control *control)
 {
@@ -442,6 +470,14 @@ int main(int argc, char *argv[])
 		case 'E':
 			control->flags |= FLAG_ENCRYPT_LEGACY;
 			control->flags &= ~FLAG_ENCRYPT_AEAD;
+			break;
+		case 'G':
+			/* Like --encrypt=PASSWORD without putting the password
+			 * on the command line where other users can see it. */
+			control->passphrase = read_passphrase_file(control, optarg);
+			control->flags |= FLAG_ENCRYPT;
+			if (!ENCRYPT_LEGACY)
+				control->flags |= FLAG_ENCRYPT_AEAD;
 			break;
 		case 'f':
 			control->flags |= FLAG_FORCE_REPLACE;
@@ -810,11 +846,6 @@ recursion:
 		show_summary();
 
 		gettimeofday(&start_time, NULL);
-
-		/* Interactive password prompt needs a TTY; STDIO encrypt/decrypt
-		 * requires the password on the command line (--encrypt=PASSWORD). */
-		if (!control->passphrase && (unlikely((STDIN || STDOUT) && ENCRYPT)))
-			failure("Unable to work from STDIO without a password; use --encrypt=PASSWORD\n");
 
 		{
 			bool ok;

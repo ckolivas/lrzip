@@ -827,14 +827,14 @@ void close_tmpinbuf(rzip_control *control)
 	control->usable_ram = control->maxram += control->ramsize / 18;
 }
 
-static int get_pass(rzip_control *control, char *s)
+static int get_pass(rzip_control *control, char *s, FILE *in)
 {
 	int len;
 
 	memset(s, 0, PASS_LEN - SALT_LEN);
 	if (control->passphrase)
 		strncpy(s, control->passphrase, PASS_LEN - SALT_LEN - 1);
-	else if (unlikely(fgets(s, PASS_LEN - SALT_LEN, stdin) == NULL))
+	else if (unlikely(fgets(s, PASS_LEN - SALT_LEN, in) == NULL))
 		failure_return(("Failed to retrieve passphrase\n"), -1);
 	len = strlen(s);
 	if (len > 0 && ('\r' ==  s[len - 1] || '\n' == s[len - 1]))
@@ -850,8 +850,10 @@ static int get_pass(rzip_control *control, char *s)
 static bool get_hash(rzip_control *control, int make_hash)
 {
 	char *passphrase, *testphrase;
-	struct termios termios_p;
+	struct termios termios_p, termios_orig;
 	int prompt = control->passphrase == NULL;
+	bool echo_off = false;
+	FILE *tty;
 
 	passphrase = calloc(PASS_LEN, 1);
 	testphrase = calloc(PASS_LEN, 1);
@@ -881,29 +883,50 @@ static bool get_hash(rzip_control *control, int make_hash)
 		}
 		control->salt_pass_len = strlen(passphrase) + SALT_LEN;
 	} else {
-		/* Disable stdin echo to screen */
-		tcgetattr(fileno(stdin), &termios_p);
-		termios_p.c_lflag &= ~ECHO;
-		tcsetattr(fileno(stdin), 0, &termios_p);
+		/* Prompt on the controlling terminal rather than stdin, which
+		 * may be the data stream, so STDIO use does not require the
+		 * password on the command line. */
+		tty = NULL;
+		if (prompt) {
+			tty = fopen("/dev/tty", "r+");
+			if (unlikely(!tty)) {
+				munlock(passphrase, PASS_LEN);
+				munlock(testphrase, PASS_LEN);
+				dealloc(testphrase);
+				dealloc(passphrase);
+				release_hashes(control);
+				failure_return(("No terminal to read a passphrase from; use --passphrase-file=FILE or --encrypt=PASSWORD\n"), false);
+			}
+			/* Disable terminal echo, restoring its own state later */
+			if (!tcgetattr(fileno(tty), &termios_orig)) {
+				termios_p = termios_orig;
+				termios_p.c_lflag &= ~ECHO;
+				tcsetattr(fileno(tty), TCSANOW, &termios_p);
+				echo_off = true;
+			}
+		}
 retry_pass:
 		if (prompt)
-			print_output("Enter passphrase: ");
-		control->salt_pass_len = get_pass(control, passphrase) + SALT_LEN;
+			fprintf(tty, "Enter passphrase: ");
+		control->salt_pass_len = get_pass(control, passphrase, tty) + SALT_LEN;
 		if (prompt)
-			print_output("\n");
+			fprintf(tty, "\n");
 		if (make_hash) {
 			if (prompt)
-				print_output("Re-enter passphrase: ");
-			get_pass(control, testphrase);
+				fprintf(tty, "Re-enter passphrase: ");
+			get_pass(control, testphrase, tty);
 			if (prompt)
-				print_output("\n");
+				fprintf(tty, "\n");
 			if (strcmp(passphrase, testphrase)) {
-				print_output("Passwords do not match. Try again.\n");
+				if (prompt)
+					fprintf(tty, "Passwords do not match. Try again.\n");
 				goto retry_pass;
 			}
 		}
-		termios_p.c_lflag |= ECHO;
-		tcsetattr(fileno(stdin), 0, &termios_p);
+		if (echo_off)
+			tcsetattr(fileno(tty), TCSANOW, &termios_orig);
+		if (tty)
+			fclose(tty);
 		lrz_secure_wipe(testphrase, PASS_LEN);
 	}
 	memcpy(control->salt_pass, control->salt, SALT_LEN);
@@ -1029,12 +1052,8 @@ bool decompress_file(rzip_control *control)
 	else if (STDIN) {
 		fd_in = open_tmpinfile(control);
 		read_tmpinmagic(control);
-		/* Encrypted stdin is fine when the password was passed with
-		 * --encrypt=PASSWORD (or -epassword). Interactive prompt is
-		 * not possible while stdin is the archive stream. */
-		if (ENCRYPT && (!control->passphrase || !control->passphrase[0]))
-			failure_return(("Cannot decompress encrypted archive from STDIN without a password.\n"
-					"Pass it as --encrypt=PASSWORD (or -ePASSWORD).\n"), false);
+		/* Without a password on the command line the prompt is read
+		 * from /dev/tty, so encrypted STDIN works either way. */
 		expected_size = control->st_size;
 		if (unlikely(!open_tmpinbuf(control)))
 			return false;

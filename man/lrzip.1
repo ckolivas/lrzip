@@ -39,6 +39,7 @@ General options:
  \-c, \-\-check             check integrity of file written on decompression
  \-d, \-\-decompress        decompress
  \-e, \-\-encrypt[=password] password protected sha512/aes128 encryption on compression
+ \-\-passphrase-file=FILE  as \-e, reading the password from FILE
  \-h, \-?, \-\-help          show help
  \-H, \-\-hash              display md5 hash integrity information
  \-i, \-\-info              show compressed file information
@@ -113,7 +114,14 @@ Encrypt. By default this writes a modern authenticated suite:
 PBKDF2-HMAC-SHA512, HKDF key separation, and AES-256-GCM (magic byte 22 = 3).
 These archives are \fBnot\fP readable by lrzip 0.6.x. Passwords up to 500
 characters are supported. Use \fB\-\-legacy-encrypt\fP for 0.6-compatible
-output.
+output. Without a password argument the password is prompted for on the
+controlling terminal, which also works when compressing or decompressing
+through STDIN/STDOUT. A password given on the command line is visible to
+other users on the system; prefer the prompt or \fB\-\-passphrase-file\fP.
+.IP
+.IP "\fB\-\-passphrase-file\fP=\fIfile\fP"
+As \fB\-e\fP, but read the password from the first line of \fIfile\fP,
+for unattended use without exposing it on the command line.
 .IP
 .IP "\fB\-\-legacy-encrypt\fP"
 With \fB\-e\fP, write 0.6-compatible encryption (magic byte 22 = 1):

@@ -94,11 +94,18 @@ void unlink_files(rzip_control *control)
 void fatal_exit(rzip_control *control)
 {
 	struct termios termios_p;
+	int tty;
 
-	/* Make sure we haven't died after disabling stdin echo */
-	tcgetattr(fileno(stdin), &termios_p);
-	termios_p.c_lflag |= ECHO;
-	tcsetattr(fileno(stdin), 0, &termios_p);
+	/* Make sure we haven't died after disabling echo for the passphrase
+	 * prompt, which uses the controlling terminal */
+	tty = open("/dev/tty", O_RDWR | O_NOCTTY);
+	if (tty != -1) {
+		if (!tcgetattr(tty, &termios_p)) {
+			termios_p.c_lflag |= ECHO;
+			tcsetattr(tty, TCSANOW, &termios_p);
+		}
+		close(tty);
+	}
 
 	/* Do not leave key material behind on the way out. Wipe only:
 	 * other threads may still hold these, so nothing is freed. */
