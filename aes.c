@@ -34,8 +34,23 @@
 #include "wipe.h"
 
 #include <string.h>
+#include <pthread.h>
+
+/*
+ * AES-NI is constant time, unlike the T-table code below whose lookups
+ * leak through the cache. Builds with -maes always use it; other x86
+ * builds pick it at run time when the CPU supports it.
+ */
 #if defined(__AES__) && defined(__SSE2__)
 #include <wmmintrin.h>
+#define AES_NI
+#define AES_NI_TARGET
+#define aes_ni_usable()	1
+#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <wmmintrin.h>
+#define AES_NI
+#define AES_NI_TARGET	__attribute__((target("aes,sse2")))
+#define aes_ni_usable()	(__builtin_cpu_supports("aes") && __builtin_cpu_supports("sse2"))
 #endif
 
 /*
@@ -91,7 +106,7 @@ static uint32_t RCON[10];
 #define XTIME(x) ( ( x << 1 ) ^ ( ( x & 0x80 ) ? 0x1B : 0x00 ) )
 #define MUL(x,y) ( ( x && y ) ? pow[(log[x]+log[y]) % 255] : 0 )
 
-static int aes_init_done = 0;
+static pthread_once_t aes_tables_once = PTHREAD_ONCE_INIT;
 
 static void aes_gen_tables( void )
 {
@@ -178,11 +193,8 @@ int aes_setkey_enc( aes_context *ctx, const unsigned char *key, int keysize )
     uint32_t *RK;
 
 #if !defined(POLARSSL_AES_ROM_TABLES)
-    if( aes_init_done == 0 )
-    {
-        aes_gen_tables();
-        aes_init_done = 1;
-    }
+    /* Threads may set keys concurrently; generate the tables once */
+    pthread_once( &aes_tables_once, aes_gen_tables );
 #endif
 
     switch( keysize )
@@ -380,13 +392,13 @@ int aes_setkey_dec( aes_context *ctx, const unsigned char *key, int keysize )
 /*
  * AES-ECB block encryption/decryption
  */
-int aes_crypt_ecb( aes_context *ctx,
-                    int mode,
-                    const unsigned char input[16],
-                    unsigned char output[16] )
+#if defined(AES_NI)
+static AES_NI_TARGET void aes_crypt_ecb_ni( aes_context *ctx,
+                                            int mode,
+                                            const unsigned char input[16],
+                                            unsigned char output[16] )
 {
     int i;
-#if defined(__AES__) && defined(__SSE2__)
     const uint32_t *RK = ctx->rk;
     __m128i block = _mm_loadu_si128( (const __m128i *) input );
 
@@ -409,8 +421,24 @@ int aes_crypt_ecb( aes_context *ctx,
                         _mm_loadu_si128( (const __m128i *) (RK + 4 * i) ) );
     }
     _mm_storeu_si128( (__m128i *) output, block );
-#else
+}
+#endif
+
+int aes_crypt_ecb( aes_context *ctx,
+                    int mode,
+                    const unsigned char input[16],
+                    unsigned char output[16] )
+{
+    int i;
     uint32_t *RK, X0, X1, X2, X3, Y0, Y1, Y2, Y3;
+
+#if defined(AES_NI)
+    if( aes_ni_usable() )
+    {
+        aes_crypt_ecb_ni( ctx, mode, input, output );
+        return( 0 );
+    }
+#endif
 
 #if defined(POLARSSL_PADLOCK_C) && defined(POLARSSL_HAVE_X86)
     if( padlock_supports( PADLOCK_ACE ) )
@@ -504,7 +532,6 @@ int aes_crypt_ecb( aes_context *ctx,
     PUT_ULONG_LE( X1, output,  4 );
     PUT_ULONG_LE( X2, output,  8 );
     PUT_ULONG_LE( X3, output, 12 );
-#endif
 
     return( 0 );
 }
