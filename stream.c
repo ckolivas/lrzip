@@ -205,11 +205,22 @@ static int zpaq_compress_buf(rzip_control *control, struct compress_thread *cthr
 	return 0;
 }
 
+/* libbz2 takes 32 bit lengths; keep the page rounded buffer size in range */
+#define BZIP2_MAX_LEN(control)	((i64)UINT32_MAX - (control)->page_size)
+
 static int bzip2_compress_buf(rzip_control *control, struct compress_thread *cthread)
 {
-	u32 dlen = round_up_page(control, cthread->s_len);
 	int bzip2_ret;
 	uchar *c_buf;
+	u32 dlen;
+
+	/* Larger blocks (e.g. from the lzma fallback) would be truncated
+	 * to 32 bits, silently dropping data; store them instead. */
+	if (unlikely(cthread->s_len > BZIP2_MAX_LEN(control))) {
+		print_maxverbose("Block too large for bzip2, storing uncompressed\n");
+		return 0;
+	}
+	dlen = round_up_page(control, cthread->s_len);
 
 	if (!lz4_compresses(control, cthread->s_buf, cthread->s_len))
 		return 0;
@@ -1303,6 +1314,9 @@ retest_malloc:
 	/* Keep each AES-GCM sealed block well inside its 64GiB limit */
 	if (ENCRYPT_AEAD && sinfo->bufsize > ((i64)1 << 35))
 		sinfo->bufsize = (i64)1 << 35;
+	/* and bzip2 blocks inside libbz2's 32 bit lengths */
+	if (BZIP2_COMPRESS && sinfo->bufsize > BZIP2_MAX_LEN(control))
+		sinfo->bufsize = BZIP2_MAX_LEN(control);
 
 	if (control->threads > 1)
 		print_maxverbose("Using up to %d threads to compress up to %"PRId64" bytes each.\n",
