@@ -192,12 +192,13 @@ static i64 read_header(rzip_control *control, void *ss, struct runzip_s0 *s0,
 }
 
 /* Grow-only scratch for literal/match tokens — avoids malloc/free per token.
- * Token lengths are format-capped at LRZIP_MAX_TOKEN_LEN (0xFFFF). */
+ * Never larger than LRZIP_MAX_TOKEN_LEN (0xFFFF): longer v0.4 tokens are
+ * processed in slices of that size. */
 static uchar *runzip_get_buf(rzip_control *control, i64 len)
 {
 	uchar *nbuf;
 
-	if (unlikely(!lrzip_size_ok(len, lrzip_max_token_len(control))))
+	if (unlikely(!lrzip_size_ok(len, LRZIP_MAX_TOKEN_LEN)))
 		return NULL;
 	if (likely(len <= control->runzip_buf_len))
 		return control->runzip_buf;
@@ -320,8 +321,7 @@ static inline void match_cksum(rzip_control *control, uint32 *cksum,
 static i64 unzip_literal(rzip_control *control, void *ss, i64 len,
 			 uint32 *cksum, i64 *out_pos)
 {
-	i64 stream_read;
-	uchar *buf;
+	i64 done = 0;
 
 	if (unlikely(len < 0))
 		failure_return(("len %"PRId64" is negative in unzip_literal!\n",len), -1);
@@ -332,24 +332,31 @@ static i64 unzip_literal(rzip_control *control, void *ss, i64 len,
 	if (unlikely(len > lrzip_max_token_len(control)))
 		failure_return(("Literal length %"PRId64" exceeds format max\n", len), -1);
 
-	buf = runzip_get_buf(control, len);
-	if (unlikely(!buf))
-		fatal_return(("Failed to malloc literal buffer of size %"PRId64"\n", len), -1);
+	/* v0.4 literals may be up to 4GiB; never buffer more than
+	 * LRZIP_MAX_TOKEN_LEN at once. */
+	while (done < len) {
+		i64 n = MIN(len - done, (i64)LRZIP_MAX_TOKEN_LEN), stream_read;
+		uchar *buf = runzip_get_buf(control, n);
 
-	stream_read = read_stream(control, ss, 1, buf, len);
-	if (unlikely(stream_read == -1 ))
-		fatal_return(("Failed to read_stream in unzip_literal\n"), -1);
-	if (unlikely(stream_read != len))
-		failure_return(("Short literal read %"PRId64" of %"PRId64" (corrupt archive)\n",
-			       stream_read, len), -1);
+		if (unlikely(!buf))
+			fatal_return(("Failed to malloc literal buffer of size %"PRId64"\n", n), -1);
 
-	if (unlikely(write_all(control, buf, stream_read) != stream_read))
-		fatal_return(("Failed to write literal buffer of size %"PRId64"\n", stream_read), -1);
+		stream_read = read_stream(control, ss, 1, buf, n);
+		if (unlikely(stream_read == -1 ))
+			fatal_return(("Failed to read_stream in unzip_literal\n"), -1);
+		if (unlikely(stream_read != n))
+			failure_return(("Short literal read %"PRId64" of %"PRId64" (corrupt archive)\n",
+				       done + stream_read, len), -1);
 
-	match_cksum(control, cksum, buf, stream_read);
+		if (unlikely(write_all(control, buf, stream_read) != stream_read))
+			fatal_return(("Failed to write literal buffer of size %"PRId64"\n", stream_read), -1);
 
-	*out_pos += stream_read;
-	return stream_read;
+		match_cksum(control, cksum, buf, stream_read);
+		done += stream_read;
+	}
+
+	*out_pos += done;
+	return done;
 }
 
 static i64 read_fdhist(rzip_control *control, void *buf, i64 len, i64 pos)
@@ -381,7 +388,7 @@ static i64 read_fdhist(rzip_control *control, void *buf, i64 len, i64 pos)
 static i64 unzip_match(rzip_control *control, void *ss, struct runzip_s0 *s0,
 		       i64 len, uint32 *cksum, int chunk_bytes, i64 *out_pos)
 {
-	i64 offset, period, cur_pos, hist;
+	i64 offset, period, cur_pos, hist, done, n;
 	uchar *buf;
 
 	if (unlikely(len < 0))
@@ -435,21 +442,28 @@ static i64 unzip_match(rzip_control *control, void *ss, struct runzip_s0 *s0,
 		/* Falls through when the match will not fit in tmp_outbuf. */
 	}
 
-	/* File path (or tmp overflow): pull one period, expand full match in
-	 * scratch (len ≤ 0xFFFF), one write + one integrity pass. */
-	buf = runzip_get_buf(control, len);
-	if (unlikely(!buf))
-		fatal_return(("Failed to malloc match buffer of size %"PRId64"\n", len), -1);
+	/* File path (or tmp overflow): pull one period, expand the match in
+	 * scratch, one write + one integrity pass. Matches longer than
+	 * LRZIP_MAX_TOKEN_LEN (v0.4 only) go in slices of that size: output
+	 * repeats every offset bytes, so each slice expands from its own
+	 * first period, which always lies in already written output. */
+	for (done = 0; done < len; done += n) {
+		n = MIN(len - done, (i64)LRZIP_MAX_TOKEN_LEN);
+		period = MIN(n, offset);
+		buf = runzip_get_buf(control, n);
+		if (unlikely(!buf))
+			fatal_return(("Failed to malloc match buffer of size %"PRId64"\n", n), -1);
 
-	if (unlikely(read_fdhist(control, buf, period, cur_pos - offset) != period))
-		fatal_return(("Failed to read %"PRId64" bytes in unzip_match\n", period), -1);
+		if (unlikely(read_fdhist(control, buf, period, cur_pos + done - offset) != period))
+			fatal_return(("Failed to read %"PRId64" bytes in unzip_match\n", period), -1);
 
-	match_expand(buf, period, len);
+		match_expand(buf, period, n);
 
-	if (unlikely(write_all(control, buf, len) != (ssize_t)len))
-		fatal_return(("Failed to write %"PRId64" bytes in unzip_match\n", len), -1);
+		if (unlikely(write_all(control, buf, n) != (ssize_t)n))
+			fatal_return(("Failed to write %"PRId64" bytes in unzip_match\n", n), -1);
 
-	match_cksum(control, cksum, buf, len);
+		match_cksum(control, cksum, buf, n);
+	}
 	*out_pos += len;
 	return len;
 }
