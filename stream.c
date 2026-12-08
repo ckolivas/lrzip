@@ -2178,18 +2178,20 @@ fill_another:
 	if (unlikely(c_len == 0 && u_len == 0 && streamno == 1 && last_head == 0)) {
 		print_maxverbose("Skipping empty match block\n");
 		if (ENCRYPT_AEAD) {
-			/* payload already not read; wire is nonce||0||tag */
-			i64 rem = LRZ_AEAD_NONCE_LEN + LRZ_AEAD_TAG_LEN;
-			uchar *throw = malloc((size_t)rem);
+			/* payload already not read; wire is nonce||0||tag. Verify
+			 * the tag rather than discarding it. */
+			uchar sealed[LRZ_AEAD_NONCE_LEN + LRZ_AEAD_TAG_LEN];
+			i64 rem = sizeof(sealed);
+			uchar aad[8], dummy;
+			size_t aad_len = 0, pt_len = 0;
 
-			if (unlikely(!throw))
-				fatal_return(("Failed to malloc empty AEAD pad\n"), -1);
-			if (unlikely(read_buf(control, sinfo->fd, throw, rem))) {
-				dealloc(throw);
+			if (unlikely(read_buf(control, sinfo->fd, sealed, rem)))
 				return -1;
-			}
+			aead_fill_aad(control, 0x02, aad, &aad_len);
+			if (unlikely(!lrz_aead_open(control, LRZ_AEAD_KEY_DATA, aad, aad_len,
+						    sealed, (size_t)rem, &dummy, &pt_len)))
+				failure_return(("Empty payload AEAD check failed (corrupt or wrong password)\n"), -1);
 			sinfo->total_read += rem;
-			dealloc(throw);
 		} else if (ENCRYPT) {
 			i64 pad = MIN_SIZE; /* CBC_LEN when encrypting */
 			uchar *throw;

@@ -534,6 +534,7 @@ struct rzip_control {
 	int salt_pass_len;
 	uchar *hash;
 	char *passphrase;
+	bool decrypt_requested; // -e given when decompressing or testing
 
 	pthread_mutex_t control_lock;
 	unsigned char eof;

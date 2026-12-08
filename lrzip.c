@@ -363,9 +363,10 @@ static bool get_magic(rzip_control *control, char *magic)
 				failure_return(("Invalid encryption parameters in archive header\n"), false);
 			print_maxverbose("Encryption hash loops %"PRId64"\n", control->encloops);
 		}
-	} else if (ENCRYPT) {
-		print_output("Asked to decrypt a non-encrypted archive. Bypassing decryption.\n");
-		control->flags &= ~(FLAG_ENCRYPT | FLAG_ENCRYPT_AEAD | FLAG_ENCRYPT_LEGACY);
+	} else if (control->decrypt_requested) {
+		/* Do not silently accept a plaintext archive in place of the
+		 * encrypted one the user asked to decrypt. */
+		failure_return(("Asked to decrypt a non-encrypted archive, refusing to bypass decryption.\n"), false);
 	}
 
 	/* v0.7 streaming / last-block flags (bytes 14 and 23) */

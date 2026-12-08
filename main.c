@@ -639,8 +639,11 @@ int main(int argc, char *argv[])
 
 	/* -e / --encrypt on decompress/test/info only provides the passphrase.
 	 * Whether the stream is encrypted (and mode) comes from magic. */
-	if (DECOMPRESS || TEST_ONLY || INFO)
+	if (DECOMPRESS || TEST_ONLY || INFO) {
+		if (ENCRYPT && !INFO)
+			control->decrypt_requested = true;
 		control->flags &= ~(FLAG_ENCRYPT | FLAG_ENCRYPT_AEAD | FLAG_ENCRYPT_LEGACY);
+	}
 
 	if (VERBOSE && !SHOW_PROGRESS) {
 		print_err("Cannot have -v and -q options. -v wins.\n");

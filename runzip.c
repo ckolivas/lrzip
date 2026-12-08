@@ -805,15 +805,20 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 		md5_live = 0;
 		md5_finish_ctx (&control->ctx, control->md5_resblock);
 		if (HAS_MD5) {
+			i64 cur = seekcur_fdin(control);
 			i64 fdinend = seekto_fdinend(control);
 			i64 md5_wire = MD5_DIGEST_SIZE;
 
 			if (ENCRYPT_AEAD)
 				md5_wire = LRZ_AEAD_NONCE_LEN + MD5_DIGEST_SIZE + LRZ_AEAD_TAG_LEN;
 
-			if (unlikely(fdinend == -1))
+			if (unlikely(cur == -1 || fdinend == -1))
 				failure_return(("Failed to seekto_fdinend in rzip_fd\n"), -1);
-			if (unlikely(seekto_fdin(control, fdinend - md5_wire) == -1))
+			/* The trailer must follow the final chunk directly and end
+			 * the archive; reject gaps and trailing data. */
+			if (unlikely(fdinend - cur != md5_wire))
+				failure_return(("Unexpected trailing data or truncated md5 trailer in archive\n"), -1);
+			if (unlikely(seekto_fdin(control, cur) == -1))
 				failure_return(("Failed to seekto_fdin in rzip_fd\n"), -1);
 
 			if (ENCRYPT_AEAD) {
