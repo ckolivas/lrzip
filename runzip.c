@@ -850,6 +850,11 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 			}
 			for (i = 0; i < MD5_DIGEST_SIZE; i++)
 				if (md5_stored[i] != control->md5_resblock[i]) {
+					/* Do not show what an encrypted trailer
+					 * decrypted to; that would serve as a
+					 * decryption oracle. */
+					if (ENCRYPT)
+						failure_return(("MD5 CHECK FAILED. Wrong password or corrupt archive.\n"), -1);
 					print_output("MD5 CHECK FAILED.\nStored:");
 					for (j = 0; j < MD5_DIGEST_SIZE; j++)
 						print_output("%02x", md5_stored[j] & 0xFF);

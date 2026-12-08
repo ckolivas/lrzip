@@ -1612,6 +1612,11 @@ bool compress_file(rzip_control *control)
 			memcpy(control->salt, control->aead_salt, SALT_LEN);
 			if (!control->aead_iters)
 				control->aead_iters = LRZ_PBKDF2_ITERS_DEFAULT;
+		} else {
+			/* Fresh legacy salt for every file too, or every file
+			 * of one invocation shares the same stretched key. */
+			if (unlikely(!get_rand(control, control->salt + 2, SALT_LEN - 2)))
+				return false;
 		}
 		if (unlikely(!get_hash(control, 1)))
 			return false;
