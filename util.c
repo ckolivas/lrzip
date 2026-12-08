@@ -208,24 +208,21 @@ bool get_rand(rzip_control *control, uchar *buf, int len)
 
 bool read_config(rzip_control *control)
 {
-	/* check for lrzip.conf in ., $HOME/.lrzip and /etc/lrzip */
+	/* check for lrzip.conf in $HOME/.lrzip then /etc/lrzip. The current
+	 * directory is deliberately not searched: a planted lrzip.conf could
+	 * enable DELETEFILES, REPLACEFILE or legacy encryption. */
 	char *HOME, homeconf[255];
 	char *parametervalue;
 	char *parameter;
 	char line[255];
-	FILE *fp;
+	FILE *fp = NULL;
 
-	fp = fopen("lrzip.conf", "r");
-	if (fp)
-		fprintf(control->msgout, "Using configuration file ./lrzip.conf\n");
-	if (fp == NULL) {
-		HOME=getenv("HOME");
-		if (HOME) {
-			snprintf(homeconf, sizeof(homeconf), "%s/.lrzip/lrzip.conf", HOME);
-			fp = fopen(homeconf, "r");
-			if (fp)
-				fprintf(control->msgout, "Using configuration file %s\n", homeconf);
-		}
+	HOME=getenv("HOME");
+	if (HOME) {
+		snprintf(homeconf, sizeof(homeconf), "%s/.lrzip/lrzip.conf", HOME);
+		fp = fopen(homeconf, "r");
+		if (fp)
+			fprintf(control->msgout, "Using configuration file %s\n", homeconf);
 	}
 	if (fp == NULL) {
 		fp = fopen("/etc/lrzip/lrzip.conf", "r");

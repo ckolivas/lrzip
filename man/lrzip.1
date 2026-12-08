@@ -356,8 +356,9 @@ might achieve a much lower compression ratio than lrzip can achieve.
 .SH "FILES"
 .PP
 LRZIP recognises a configuration file that contains default settings.
-This configuration is searched for in the current directory, /etc/lrzip,
-and $HOME/.lrzip. The configuration filename must be \fBlrzip.conf\fP.
+This configuration is searched for in $HOME/.lrzip and then /etc/lrzip; the
+current directory is not searched. The configuration filename must be
+\fBlrzip.conf\fP.
 .PP
 .SH "ENVIRONMENT"
 By default, lrzip will search for and use a configuration file, lrzip.conf.

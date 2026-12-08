@@ -9,11 +9,14 @@ on the command line\&. Others are fixed\&.
 .PP
 The configuration file must be called \fBlrzip\&.conf\fP\&.
 The lrzip program will search for the file automatically in one of
-three places\&:
+two places, in this order\&:
 .nf
-$PWD \- Current Directory
-/etc/lrzip
 $HOME/\&.lrzip
+/etc/lrzip
+.fi
+.PP
+The current directory is not searched, so an untrusted directory cannot
+supply its own configuration\&.
 .PP
 Parameters are set in \fBPARAMETER\&=VALUE\fP fashion where any line
 beginning with a \fB#\fP or that is blank will be ignored\&.
