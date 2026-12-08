@@ -131,6 +131,42 @@ LIBS="$PTHREAD_LIBS $LIBS"
 CFLAGS="$CFLAGS $PTHREAD_CFLAGS"
 CXXFLAGS="$CXXFLAGS $PTHREAD_CXXFLAGS"
 
+dnl Exploit mitigations where the toolchain supports them. Each is probed
+dnl with -Werror so an unsupported or ineffective flag is skipped rather
+dnl than adding warnings, and _FORTIFY_SOURCE is left alone if the
+dnl compiler or user already defines it.
+save_CFLAGS="$CFLAGS"
+CFLAGS="$CFLAGS -Werror -fstack-protector-strong"
+AC_MSG_CHECKING([whether $CC accepts -fstack-protector-strong])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([], [])],
+	[AC_MSG_RESULT([yes]); harden_cflags="-fstack-protector-strong"],
+	[AC_MSG_RESULT([no]); harden_cflags=""])
+CFLAGS="$save_CFLAGS"
+CFLAGS="$CFLAGS $harden_cflags"
+CXXFLAGS="$CXXFLAGS $harden_cflags"
+
+save_CPPFLAGS="$CPPFLAGS"
+save_CFLAGS="$CFLAGS"
+CFLAGS="$CFLAGS -Werror"
+AC_MSG_CHECKING([whether to define _FORTIFY_SOURCE])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#ifdef _FORTIFY_SOURCE
+#error already defined
+#endif]], [])],
+	[CPPFLAGS="$CPPFLAGS -D_FORTIFY_SOURCE=2"
+	 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <string.h>]], [])],
+		[AC_MSG_RESULT([yes]); save_CPPFLAGS="$CPPFLAGS"],
+		[AC_MSG_RESULT([no])])],
+	[AC_MSG_RESULT([already defined])])
+CPPFLAGS="$save_CPPFLAGS"
+CFLAGS="$save_CFLAGS"
+
+save_LDFLAGS="$LDFLAGS"
+LDFLAGS="$LDFLAGS -Wl,-z,relro -Wl,-z,now"
+AC_MSG_CHECKING([whether the linker accepts -z relro -z now])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([], [])],
+	[AC_MSG_RESULT([yes])],
+	[AC_MSG_RESULT([no]); LDFLAGS="$save_LDFLAGS"])
+
 AC_CONFIG_FILES([
 Makefile
 lzma/Makefile
