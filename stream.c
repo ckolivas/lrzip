@@ -1300,6 +1300,9 @@ retest_malloc:
 	 * bufsize to fit X threads into it */
 	sinfo->bufsize = MIN(limit, MAX((limit + control->threads - 1) / control->threads,
 					STREAM_BUFSIZE));
+	/* Keep each AES-GCM sealed block well inside its 64GiB limit */
+	if (ENCRYPT_AEAD && sinfo->bufsize > ((i64)1 << 35))
+		sinfo->bufsize = (i64)1 << 35;
 
 	if (control->threads > 1)
 		print_maxverbose("Using up to %d threads to compress up to %"PRId64" bytes each.\n",

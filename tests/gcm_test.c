@@ -140,6 +140,15 @@ int main(void)
 			aad[na - 1] ^= 1;
 		}
 	}
+
+	/* Lengths past the SP 800-38D limits are refused before any data
+	 * is touched, so small buffers are safe here. */
+	require(gcm_aes_encrypt(key, 256, nonce, aad, 0, pt,
+				(size_t)GCM_MAX_PT_LEN + 1, ct, tag) == -1);
+	require(gcm_aes_decrypt(key, 256, nonce, aad, 0, ct,
+				(size_t)GCM_MAX_PT_LEN + 1, tag, buf) == -1);
+	require(gcm_aes_encrypt(key, 256, nonce, aad,
+				(size_t)GCM_MAX_AAD_LEN + 1, pt, 16, ct, tag) == -1);
 	puts("AES-GCM tests passed");
 	return 0;
 }

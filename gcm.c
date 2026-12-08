@@ -343,6 +343,8 @@ int gcm_aes_encrypt(const unsigned char *key, int keybits,
 
 	if (!key || !nonce || !tag || (pt_len && (!pt || !ct)) || (aad_len && !aad))
 		return -1;
+	if (pt_len > GCM_MAX_PT_LEN || aad_len > GCM_MAX_AAD_LEN)
+		return -1;
 
 	memset(&ctx, 0, sizeof(ctx));
 	if (gcm_prepare(&ctx, key, keybits, nonce, H, J0, E0) != 0)
@@ -376,6 +378,8 @@ int gcm_aes_decrypt(const unsigned char *key, int keybits,
 	int i, diff, rc = -1;
 
 	if (!key || !nonce || !tag || (ct_len && (!ct || !pt)) || (aad_len && !aad))
+		return -1;
+	if (ct_len > GCM_MAX_PT_LEN || aad_len > GCM_MAX_AAD_LEN)
 		return -1;
 
 	memset(&ctx, 0, sizeof(ctx));

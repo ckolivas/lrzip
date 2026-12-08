@@ -16,6 +16,10 @@ extern "C" {
 #define GCM_BLOCK_SIZE	16
 #define GCM_NONCE_LEN	12
 #define GCM_TAG_LEN	16
+/* NIST SP 800-38D limits: beyond 2^39 - 256 bits of plaintext the 32-bit
+ * block counter wraps onto J0, and AAD bit lengths must fit 64 bits. */
+#define GCM_MAX_PT_LEN	((((unsigned long long)1) << 36) - 32)
+#define GCM_MAX_AAD_LEN	((((unsigned long long)1) << 61) - 1)
 
 /**
  * AES-GCM seal (encrypt + tag).
