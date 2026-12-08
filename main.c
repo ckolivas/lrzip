@@ -279,8 +279,8 @@ static struct option long_options[] = {
 
 /* Parse a whole decimal argument within [min_val, max_val] before it is
  * stored in a narrower field, so out of range values cannot wrap. */
-static long parse_long_range(rzip_control *control, const char *arg, long min_val,
-			     long max_val, const char *name)
+static long parse_long_range(rzip_control *control __UNUSED__, const char *arg,
+			     long min_val, long max_val, const char *name)
 {
 	char *endptr;
 	long val;
