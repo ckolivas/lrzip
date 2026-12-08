@@ -1374,6 +1374,23 @@ static bool decrypt_header(rzip_control *control, uchar *head, uchar *c_type,
 }
 
 /* prepare a set of n streams for reading on file descriptor f */
+/* Check a stream's relative last_head stays inside this frame and file,
+ * without overflowing initial_pos + last_head. */
+static bool last_head_in_bounds(const struct stream_info *sinfo, i64 last_head)
+{
+	if (last_head < 0)
+		return false;
+	if (!last_head)
+		return true;
+	if (sinfo->initial_pos < 0 || last_head > INT64_MAX - sinfo->initial_pos)
+		return false;
+	if (sinfo->payload_end > 0 && sinfo->initial_pos + last_head >= sinfo->payload_end)
+		return false;
+	if (sinfo->infile_size > 0 && sinfo->initial_pos + last_head >= sinfo->infile_size)
+		return false;
+	return true;
+}
+
 void *open_stream_in(rzip_control *control, int f, int n, char chunk_bytes)
 {
 	struct uncomp_thread *ucthreads;
@@ -1546,6 +1563,11 @@ again:
 		}
 		if (unlikely(v2)) {
 			print_err("Unexpected initial u_len %"PRId64" in streams\n", v2);
+			goto failed;
+		}
+		if (unlikely(!last_head_in_bounds(sinfo, sinfo->s[i].last_head))) {
+			print_err("Invalid initial last_head %"PRId64" in stream %d\n",
+				  sinfo->s[i].last_head, i);
 			goto failed;
 		}
 	}
@@ -2019,8 +2041,11 @@ static void *ucompthread(void *data)
 				      uci->sealed, uci->sealed_len, uci->s_buf, &pt_len);
 		dealloc(uci->sealed);
 		if (unlikely(!valid)) {
+			/* Report to the joining thread rather than exiting
+			 * from a worker while siblings still run. */
 			dealloc(uci->s_buf);
-			failure_return(("Payload AEAD check failed (corrupt or wrong password)\n"), (void *)1);
+			print_err("Payload AEAD check failed (corrupt or wrong password)\n");
+			return (void *)1;
 		}
 	}
 
@@ -2054,16 +2079,18 @@ retry:
 				ret = zpaq_decompress_buf(control, uci, i);
 				break;
 			default:
-				failure_return(("Dunno wtf decompression type to use!\n"), NULL);
-				break;
+				print_err("Dunno wtf decompression type to use!\n");
+				return (void *)1;
 		}
 	}
 
 	/* As per compression, serialise the decompression if it fails in
 	 * parallel */
 	if (unlikely(ret)) {
-		if (unlikely(waited))
-			failure_return(("Failed to decompress in ucompthread\n"), (void*)1);
+		if (unlikely(waited)) {
+			print_err("Failed to decompress in ucompthread\n");
+			return (void *)1;
+		}
 		print_maxverbose("Unable to decompress in parallel, waiting for previous thread to complete before trying again\n");
 		/* We do not strictly need to wait for this, so it's used when
 		 * decompression fails due to inadequate memory to try again
@@ -2219,18 +2246,8 @@ fill_another:
 			     c_len, u_len, last_head), -1);
 	}
 	/* last_head is relative to initial_pos; must stay inside the frame. */
-	if (last_head) {
-		i64 abs_head = sinfo->initial_pos + last_head;
-
-		if (sinfo->payload_end > 0 && abs_head >= sinfo->payload_end) {
-			fatal_return(("last_head %"PRId64" past block end %"PRId64"\n",
-				     abs_head, sinfo->payload_end), -1);
-		}
-		if (sinfo->infile_size > 0 && abs_head >= sinfo->infile_size) {
-			fatal_return(("last_head %"PRId64" past archive size %"PRId64"\n",
-				     abs_head, sinfo->infile_size), -1);
-		}
-	}
+	if (unlikely(!last_head_in_bounds(sinfo, last_head)))
+		fatal_return(("last_head %"PRId64" past block end or archive size\n", last_head), -1);
 
 	/* Reject unknown types and CTYPE_NONE length mismatches (uninit leak). */
 	if (unlikely(c_type != CTYPE_NONE && c_type != CTYPE_BZIP2 &&
@@ -2373,6 +2390,10 @@ skip_empty:
 		 sinfo->ram_alloced < control->maxram)
 			goto fill_another;
 out:
+	/* Nothing in flight, e.g. an empty first block: there is no thread
+	 * to join. */
+	if (!ucthreads[s->unext_thread].busy)
+		return 0;
 	lock_mutex(control, &output_lock);
 	output_thread = s->unext_thread;
 	cond_broadcast(control, &output_cond);
