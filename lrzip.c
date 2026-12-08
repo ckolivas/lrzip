@@ -1032,9 +1032,9 @@ bool decompress_file(rzip_control *control)
 	if (!STDIN && !IS_FROM_FILE) {
 		struct stat fdin_stat;
 
-		stat(control->infile, &fdin_stat);
-		if (!S_ISREG(fdin_stat.st_mode) && (tmp = strrchr(control->infile, '.')) &&
-		    strcmp(tmp,control->suffix)) {
+		/* fdin_stat is undefined if stat() fails */
+		if ((stat(control->infile, &fdin_stat) || !S_ISREG(fdin_stat.st_mode)) &&
+		    (tmp = strrchr(control->infile, '.')) && strcmp(tmp,control->suffix)) {
 			/* make sure infile has an extension. If not, add it
 			  * because manipulations may be made to input filename, set local ptr
 			*/
@@ -1219,8 +1219,10 @@ bool decompress_file(rzip_control *control)
 		close(fd_in);
 	}
 
-	if (!KEEP_FILES && !STDIN) {
-		if (unlikely(unlink(control->infile)))
+	/* Remove the archive actually opened, which has the suffix added
+	 * when it was implied */
+	if (!KEEP_FILES && !STDIN && infilecopy) {
+		if (unlikely(unlink(infilecopy)))
 			fatal_return(("Failed to unlink %s\n", infilecopy), false);
 	}
 
@@ -1305,9 +1307,9 @@ bool get_fileinfo(rzip_control *control)
 	if (!STDIN) {
 		struct stat fdin_stat;
 
-		stat(control->infile, &fdin_stat);
-		if (!S_ISREG(fdin_stat.st_mode) && (tmp = strrchr(control->infile, '.')) &&
-		    strcmp(tmp,control->suffix)) {
+		/* fdin_stat is undefined if stat() fails */
+		if ((stat(control->infile, &fdin_stat) || !S_ISREG(fdin_stat.st_mode)) &&
+		    (tmp = strrchr(control->infile, '.')) && strcmp(tmp,control->suffix)) {
 			infilecopy = alloca(strlen(control->infile) + strlen(control->suffix) + 1);
 			strcpy(infilecopy, control->infile);
 			strcat(infilecopy, control->suffix);
