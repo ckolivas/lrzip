@@ -257,16 +257,20 @@ bool read_config(rzip_control *control)
 	/* check for lrzip.conf in $HOME/.lrzip then /etc/lrzip. The current
 	 * directory is deliberately not searched: a planted lrzip.conf could
 	 * enable DELETEFILES, REPLACEFILE or legacy encryption. */
-	char *HOME, homeconf[255];
+	char *HOME, homeconf[PATH_MAX];
 	char *parametervalue;
 	char *parameter;
 	char line[255];
 	FILE *fp = NULL;
+	long val;
+	int n;
 
 	HOME=getenv("HOME");
-	if (HOME) {
-		snprintf(homeconf, sizeof(homeconf), "%s/.lrzip/lrzip.conf", HOME);
-		fp = fopen(homeconf, "r");
+	if (HOME && *HOME) {
+		/* Skip rather than open a truncated path */
+		n = snprintf(homeconf, sizeof(homeconf), "%s/.lrzip/lrzip.conf", HOME);
+		if (n > 0 && (size_t)n < sizeof(homeconf))
+			fp = fopen(homeconf, "r");
 		if (fp)
 			fprintf(control->msgout, "Using configuration file %s\n", homeconf);
 	}
@@ -281,8 +285,11 @@ bool read_config(rzip_control *control)
 	/* if we get here, we have a file. read until no more. */
 
 	while ((fgets(line, 255, fp)) != NULL) {
-		if (strlen(line))
-			line[strlen(line) - 1] = '\0';
+		size_t len = strlen(line);
+
+		/* Strip only the line ending; a full buffer has none */
+		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+			line[--len] = '\0';
 		parameter = strtok(line, " =");
 		if (parameter == NULL)
 			continue;
@@ -298,15 +305,21 @@ bool read_config(rzip_control *control)
 
 		/* have valid parameter line, now assign to control */
 
-		if (isparameter(parameter, "window"))
-			control->window = atoi(parametervalue);
+		if (isparameter(parameter, "window")) {
+			val = strtol(parametervalue, NULL, 10);
+			if (val < 1 || val > INT64_MAX / (100 * 1024 * 1024))
+				failure_return(("CONF.FILE error. Window must be positive"), false);
+			control->window = val;
+		}
 		else if (isparameter(parameter, "unlimited")) {
 			if (isparameter(parametervalue, "yes"))
 				control->flags |= FLAG_UNLIMITED;
 		} else if (isparameter(parameter, "compressionlevel")) {
-			control->compression_level = atoi(parametervalue);
-			if ( control->compression_level < 1 || control->compression_level > 9 )
+			/* Range check before storing in the uchar field */
+			val = strtol(parametervalue, NULL, 10);
+			if (val < 1 || val > 9)
 				failure_return(("CONF.FILE error. Compression Level must between 1 and 9"), false);
+			control->compression_level = val;
 		} else if (isparameter(parameter, "compressionmethod")) {
 			/* valid are rzip, gzip, bzip2, lzo, lzma (default), and zpaq */
 			if (control->flags & FLAG_NOT_LZMA)
@@ -336,6 +349,7 @@ bool read_config(rzip_control *control)
 			if (isparameter(parametervalue, "yes"))
 				control->flags |= FLAG_HASH;
 		} else if (isparameter(parameter, "outputdirectory")) {
+			dealloc(control->outdir);
 			control->outdir = malloc(strlen(parametervalue) + 2);
 			if (!control->outdir)
 				fatal_return(("Fatal Memory Error in read_config"), false);
@@ -356,9 +370,10 @@ bool read_config(rzip_control *control)
 			if (isparameter(parametervalue, "NO"))
 				control->flags &= ~FLAG_SHOW_PROGRESS;
 		} else if (isparameter(parameter,"nice")) {
-			control->nice_val = atoi(parametervalue);
-			if (control->nice_val < -20 || control->nice_val > 19)
+			val = strtol(parametervalue, NULL, 10);
+			if (val < -20 || val > 19)
 				failure_return(("CONF.FILE error. Nice must be between -20 and 19"), false);
+			control->nice_val = val;
 		} else if (isparameter(parameter, "keepbroken")) {
 			if (isparameter(parametervalue, "yes" ))
 				control->flags |= FLAG_KEEP_BROKEN;
@@ -371,7 +386,8 @@ bool read_config(rzip_control *control)
 			if (iscaseparameter(parametervalue, "YES"))
 				control->flags |= FLAG_FORCE_REPLACE;
 		} else if (isparameter(parameter, "tmpdir")) {
-			control->tmpdir = realloc(NULL, strlen(parametervalue) + 2);
+			dealloc(control->tmpdir);
+			control->tmpdir = malloc(strlen(parametervalue) + 2);
 			if (!control->tmpdir)
 				fatal_return(("Fatal Memory Error in read_config"), false);
 			strcpy(control->tmpdir, parametervalue);

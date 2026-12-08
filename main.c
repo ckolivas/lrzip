@@ -277,6 +277,22 @@ static struct option long_options[] = {
 	{0,	0,	0,	0},
 };
 
+/* Parse a whole decimal argument within [min_val, max_val] before it is
+ * stored in a narrower field, so out of range values cannot wrap. */
+static long parse_long_range(rzip_control *control, const char *arg, long min_val,
+			     long max_val, const char *name)
+{
+	char *endptr;
+	long val;
+
+	errno = 0;
+	val = strtol(arg, &endptr, 10);
+	if (unlikely(errno == ERANGE || endptr == arg || *endptr ||
+		     val < min_val || val > max_val))
+		failure("Invalid %s '%s' (must be %ld...%ld)\n", name, arg, min_val, max_val);
+	return val;
+}
+
 /* Read a password from the first line of path for --passphrase-file */
 static char *read_passphrase_file(rzip_control *control, const char *path)
 {
@@ -374,7 +390,6 @@ int main(int argc, char *argv[])
 	int hours,minutes;
 	extern int optind;
 	char *eptr, *av; /* for environment */
-	char *endptr = NULL;
 
         control = &base_control;
 
@@ -392,8 +407,14 @@ int main(int argc, char *argv[])
 		control->flags &= ~FLAG_SHOW_PROGRESS;
 		control->flags &= ~FLAG_KEEP_FILES;
 		compat = true;
-		long_options[1].name = "stdout";
-		long_options[11].name = "keep";
+		/* Find the entries by option rather than by index, which
+		 * goes stale whenever options are added. */
+		for (i = 0; long_options[i].name; i++) {
+			if (long_options[i].val == 'c')
+				long_options[i].name = "stdout";
+			else if (long_options[i].val == 'k')
+				long_options[i].name = "keep";
+		}
 	}
 
 	/* generate crc table */
@@ -530,24 +551,19 @@ int main(int argc, char *argv[])
 			}
 			if (!optarg)
 				failure("No level specified with -L\n");
-			control->compression_level = strtol(optarg, &endptr, 10);
-			if (control->compression_level < 1 || control->compression_level > 9)
-				failure("Invalid compression level (must be 1-9)\n");
-			if (*endptr)
-				failure("Extra characters after compression level: \'%s\'\n", endptr);
+			control->compression_level = parse_long_range(control, optarg, 1, 9,
+								       "compression level");
 			break;
 		case 'm':
-			control->ramsize = strtol(optarg, &endptr, 10) * 1024 * 1024 * 100;
-			if (*endptr)
-				failure("Extra characters after ramsize: \'%s\'\n", endptr);
+			/* A ramsize of 0 or less would disable the maxram
+			 * bound on allocations sized from archive data. */
+			control->ramsize = (i64)parse_long_range(control, optarg, 1,
+					   INT64_MAX / (1024 * 1024 * 100), "ramsize") * 1024 * 1024 * 100;
 			break;
 		case 'N':
 			nice_set = true;
-			control->nice_val = strtol(optarg, &endptr, 10);
-			if (control->nice_val < PRIO_MIN || control->nice_val > PRIO_MAX)
-				failure("Invalid nice value (must be %d...%d)\n", PRIO_MIN, PRIO_MAX);
-			if (*endptr)
-				failure("Extra characters after nice level: \'%s\'\n", endptr);
+			control->nice_val = parse_long_range(control, optarg, PRIO_MIN, PRIO_MAX,
+							     "nice value");
 			break;
 		case 'o':
 			if (control->outdir)
@@ -562,6 +578,9 @@ int main(int argc, char *argv[])
 				failure("Cannot have options -o and -O together\n");
 			if (unlikely(STDOUT))
 				failure("Cannot specify an output directory when outputting to stdout\n");
+			if (unlikely(!*optarg))
+				failure("Output directory cannot be empty\n");
+			dealloc(control->outdir);
 			control->outdir = malloc(strlen(optarg) + 2);
 			if (control->outdir == NULL)
 				fatal("Failed to allocate for outdir\n");
@@ -570,11 +589,9 @@ int main(int argc, char *argv[])
 				strcat(control->outdir, "/");
 			break;
 		case 'p':
-			control->threads = strtol(optarg, &endptr, 10);
-			if (control->threads < 1)
-				failure("Must have at least one thread\n");
-			if (*endptr)
-				failure("Extra characters after number of threads: \'%s\'\n", endptr);
+			/* Bounded so thread counts and arrays sized from them
+			 * cannot overflow int */
+			control->threads = parse_long_range(control, optarg, 1, 4096, "number of threads");
 			threads_set = true;
 			break;
 		case 'P':
@@ -632,11 +649,9 @@ int main(int argc, char *argv[])
 			exit(LRZIP_EXIT_SUCCESS);
 			break;
 		case 'w':
-			control->window = strtol(optarg, &endptr, 10);
-			if (control->window < 1)
-				failure("Window must be positive\n");
-			if (*endptr)
-				failure("Extra characters after window size: \'%s\'\n", endptr);
+			/* Window is in units of 100MB */
+			control->window = parse_long_range(control, optarg, 1,
+							   INT64_MAX / (100 * 1024 * 1024), "window size");
 			break;
 		case '1':
 		case '2':
