@@ -509,8 +509,8 @@ struct rzip_control {
 	int threads;
 	char nice_val;		// added for consistency
 	int current_priority;
-	char major_version;
-	char minor_version;
+	uchar major_version;
+	uchar minor_version;
 	i64 st_size;
 	long page_size;
 	int fd_in;

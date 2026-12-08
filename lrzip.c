@@ -251,17 +251,18 @@ bool write_magic(rzip_control *control)
 }
 
 /* Read suite-3 CryptoDesc after magic; populate aead_salt / aead_iters. */
-static bool read_crypto_desc(rzip_control *control, int fd_in)
+/* Validate a suite-3 CryptoDesc, including its reserved bytes */
+static bool parse_crypto_desc(rzip_control *control, const uchar *desc)
 {
-	uchar desc[LRZ_CRYPTO_DESC_LEN];
+	static const uchar zeros[8];
 	uint32_t iters;
 
-	if (unlikely(read(fd_in, desc, LRZ_CRYPTO_DESC_LEN) != LRZ_CRYPTO_DESC_LEN))
-		fatal_return(("Failed to read encryption descriptor\n"), false);
 	if (desc[0] != LRZ_SUITE_AES256_GCM_PBKDF2)
 		failure_return(("Unsupported encryption suite %u\n", desc[0]), false);
 	if (desc[1] != LRZ_AEAD_SALT_LEN)
 		failure_return(("Invalid encryption salt length %u\n", desc[1]), false);
+	if (desc[6] || desc[7] || memcmp(desc + 24, zeros, sizeof(zeros)))
+		failure_return(("Invalid reserved bytes in encryption descriptor\n"), false);
 	memcpy(&iters, desc + 2, 4);
 	iters = le32toh(iters);
 	if (iters < 1 || iters > LRZ_PBKDF2_ITERS_MAX)
@@ -272,6 +273,15 @@ static bool read_crypto_desc(rzip_control *control, int fd_in)
 	memcpy(control->salt, control->aead_salt, SALT_LEN);
 	print_maxverbose("AEAD PBKDF2 iterations %u\n", control->aead_iters);
 	return true;
+}
+
+static bool read_crypto_desc(rzip_control *control, int fd_in)
+{
+	uchar desc[LRZ_CRYPTO_DESC_LEN];
+
+	if (unlikely(read(fd_in, desc, LRZ_CRYPTO_DESC_LEN) != LRZ_CRYPTO_DESC_LEN))
+		fatal_return(("Failed to read encryption descriptor\n"), false);
+	return parse_crypto_desc(control, desc);
 }
 
 /* Decode KDF iteration count from salt[0], salt[1]. Reject absurd / UB shifts
@@ -362,6 +372,9 @@ static bool get_magic(rzip_control *control, char *magic)
 				failure_return(("Invalid encryption parameters in archive header\n"), false);
 			print_maxverbose("Encryption hash loops %"PRId64"\n", control->encloops);
 		}
+	} else if (unlikely(expected_size < 0)) {
+		/* Bytes 6-13 are a size only when not encrypted */
+		failure_return(("Invalid negative expected size %"PRId64"\n", expected_size), false);
 	} else if (control->decrypt_requested) {
 		/* Do not silently accept a plaintext archive in place of the
 		 * encrypted one the user asked to decrypt. */
@@ -375,6 +388,8 @@ static bool get_magic(rzip_control *control, char *magic)
 
 		if (stream_flag > 1 || last_flag > 1)
 			failure_return(("Invalid streaming flags in magic header\n"), false);
+		if (magic[15])
+			failure_return(("Invalid reserved byte in magic header\n"), false);
 		if (stream_flag == 0 && last_flag == 0)
 			failure_return(("Invalid magic flags (truncated or corrupt archive)\n"), false);
 		if (stream_flag)
@@ -698,7 +713,6 @@ static bool read_tmpinmagic(rzip_control *control)
 		return false;
 	if (ENCRYPT_AEAD) {
 		uchar desc[LRZ_CRYPTO_DESC_LEN];
-		uint32_t iters;
 
 		for (i = 0; i < LRZ_CRYPTO_DESC_LEN; i++) {
 			tmpchar = getchar();
@@ -706,17 +720,8 @@ static bool read_tmpinmagic(rzip_control *control)
 				failure_return(("EOF reading encryption descriptor from STDIN\n"), false);
 			desc[i] = (uchar)tmpchar;
 		}
-		if (desc[0] != LRZ_SUITE_AES256_GCM_PBKDF2)
-			failure_return(("Unsupported encryption suite %u\n", desc[0]), false);
-		if (desc[1] != LRZ_AEAD_SALT_LEN)
-			failure_return(("Invalid encryption salt length\n"), false);
-		memcpy(&iters, desc + 2, 4);
-		iters = le32toh(iters);
-		if (iters < 1 || iters > LRZ_PBKDF2_ITERS_MAX)
-			failure_return(("Invalid PBKDF2 iteration count\n"), false);
-		control->aead_iters = iters;
-		memcpy(control->aead_salt, desc + 8, LRZ_AEAD_SALT_LEN);
-		memcpy(control->salt, control->aead_salt, SALT_LEN);
+		if (unlikely(!parse_crypto_desc(control, desc)))
+			return false;
 	}
 	return true;
 }
@@ -1328,6 +1333,9 @@ bool get_fileinfo(rzip_control *control)
 	/* Get decompressed size */
 	if (unlikely(!read_magic(control, fd_in, &expected_size)))
 		goto error;
+	/* Every layout parsed below is a 0.x one */
+	if (unlikely(control->major_version != 0))
+		failure_goto(("Unsupported lrzip major version %d\n", control->major_version), error);
 
 	if (ENCRYPT) {
 		print_output("Encrypted lrzip archive. No further information available\n");
@@ -1349,6 +1357,8 @@ bool get_fileinfo(rzip_control *control)
 		if (control->major_version == 0 && control->minor_version > 5) {
 			if (unlikely(read(fd_in, &control->eof, 1) != 1))
 				fatal_goto(("Failed to read eof in get_fileinfo\n"), error);
+			/* chunk_byte may narrow between chunks */
+			chunk_size = 0;
 			if (unlikely(read(fd_in, &chunk_size, chunk_byte) != chunk_byte))
 				fatal_goto(("Failed to read chunk_size in get_fileinfo\n"), error);
 			chunk_size = le64toh(chunk_size);
@@ -1412,7 +1422,7 @@ next_chunk:
 			if (unlikely(last_head && last_head <= second_last))
 				failure_goto(("Invalid earlier last_head position, corrupt archive.\n"), error);
 			second_last = last_head;
-			if (unlikely(last_head + ofs > infile_size))
+			if (unlikely(last_head < 0 || ofs > infile_size || last_head > infile_size - ofs))
 				failure_goto(("Offset greater than archive size, likely corrupted/truncated archive.\n"), error);
 			if (unlikely((head_off = lseek(fd_in, last_head + ofs, SEEK_SET)) == -1))
 				fatal_goto(("Failed to seek to header data in get_fileinfo\n"), error);
@@ -1488,6 +1498,8 @@ next_chunk:
 		if (control->major_version == 0 && control->minor_version > 5) {
 			if (unlikely(read(fd_in, &control->eof, 1) != 1))
 				fatal_goto(("Failed to read eof in get_fileinfo\n"), error);
+			/* chunk_byte may narrow between chunks */
+			chunk_size = 0;
 			if (unlikely(read(fd_in, &chunk_size, chunk_byte) != chunk_byte))
 				fatal_goto(("Failed to read chunk_size in get_fileinfo\n"), error);
 			chunk_size = le64toh(chunk_size);

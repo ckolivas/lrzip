@@ -1447,6 +1447,16 @@ void *open_stream_in(rzip_control *control, int f, int n, char chunk_bytes)
 			goto failed;
 		}
 		print_maxverbose("EOF: %d\n", control->eof);
+		if (unlikely(control->eof > 1)) {
+			print_err("Invalid eof flag %u in open_stream_in\n", control->eof);
+			goto failed;
+		}
+		/* Streaming mode B: RCD eof must match the block-last flag */
+		if (unlikely(STREAMING_BLOCKS && control->eof != control->last_block)) {
+			print_err("Chunk eof %u does not match block last flag %u\n",
+				  control->eof, control->last_block);
+			goto failed;
+		}
 
 		/* Read in the expected chunk size */
 		if (!ENCRYPT) {
@@ -1457,11 +1467,12 @@ void *open_stream_in(rzip_control *control, int f, int n, char chunk_bytes)
 			}
 			sinfo->size = le64toh(sinfo->size);
 			print_maxverbose("Chunk size: %"PRId64"\n", sinfo->size);
-			control->st_size += sinfo->size;
-			if (unlikely(sinfo->chunk_bytes < 1 || sinfo->chunk_bytes > 8 || sinfo->size < 0)) {
+			if (unlikely(sinfo->chunk_bytes < 1 || sinfo->chunk_bytes > 8 || sinfo->size < 0 ||
+				     sinfo->size > INT64_MAX - control->st_size)) {
 				print_err("Invalid chunk data size %"PRId64" bytes %d\n", sinfo->size, sinfo->chunk_bytes);
 				goto failed;
 			}
+			control->st_size += sinfo->size;
 		}
 	}
 	sinfo->initial_pos = get_readseek(control, f);
