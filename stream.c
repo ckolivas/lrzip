@@ -2525,6 +2525,24 @@ static void add_to_rulist(rzip_control *control, struct stream_info *sinfo)
 }
 
 /* close down an input stream */
+/* A stream the decoder never needed, such as stream 1 of an empty chunk,
+ * still has its final block on disk. Consume it after a successful chunk
+ * so the end of the chunk, and with it the next chunk or md5 trailer, is
+ * located exactly. */
+int drain_stream_in(rzip_control *control, void *ss)
+{
+	struct stream_info *sinfo = ss;
+	int i;
+
+	for (i = 0; i < sinfo->num_streams; i++) {
+		while (!sinfo->s[i].eos) {
+			if (unlikely(fill_buffer(control, sinfo, &sinfo->s[i], i) < 0))
+				return -1;
+		}
+	}
+	return 0;
+}
+
 int close_stream_in(rzip_control *control, void *ss)
 {
 	struct stream_info *sinfo = ss;

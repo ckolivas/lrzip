@@ -41,6 +41,7 @@ void flush_buffer(rzip_control *control, struct stream_info *sinfo, int stream);
 void write_stream(rzip_control *control, void *ss, int streamno, uchar *p, i64 len);
 i64 read_stream(rzip_control *control, void *ss, int streamno, uchar *p, i64 len);
 int close_stream_out(rzip_control *control, void *ss);
+int drain_stream_in(rzip_control *control, void *ss);
 int close_stream_in(rzip_control *control, void *ss);
 ssize_t put_fdout(rzip_control *control, void *offset_buf, ssize_t ret);
 bool patch_lrzc_c_size(rzip_control *control, int fd);
