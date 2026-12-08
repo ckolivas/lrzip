@@ -40,6 +40,7 @@ void register_outputfile(rzip_control *control, FILE *f);
 #define LRZIP_EXIT_USAGE	2	/* invalid command-line options */
 
 void fatal_exit(rzip_control *control);
+void signal_exit(rzip_control *control);
 /* Failure when there is likely to be a meaningful error in perror */
 static inline void __attribute__((format(printf, 5, 6))) fatal(const rzip_control *control, unsigned int line, const char *file, const char *func, const char *format, ...)
 {

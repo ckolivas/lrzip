@@ -163,8 +163,7 @@ static void sighandler(int sig __UNUSED__)
 	signal(SIGTERM, SIG_IGN);
 	signal(SIGTTIN, SIG_IGN);
 	signal(SIGTTOU, SIG_IGN);
-	print_err("Interrupted\n");
-	fatal_exit(&local_control);
+	signal_exit(&local_control);
 }
 
 static void show_summary(void)

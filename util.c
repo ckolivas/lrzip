@@ -91,7 +91,10 @@ void unlink_files(rzip_control *control)
 		unlink(control->util_infile);
 }
 
-void fatal_exit(rzip_control *control)
+/* Restore the terminal, drop key material and remove temporary and broken
+ * output files. Only async-signal-safe calls are used here, as
+ * signal_exit() runs this from a signal handler. */
+static void exit_cleanup(rzip_control *control)
 {
 	struct termios termios_p;
 	int tty;
@@ -117,16 +120,43 @@ void fatal_exit(rzip_control *control)
 	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 
 	unlink_files(control);
+	if (!STDOUT && !TEST_ONLY && control->outfile && !KEEP_BROKEN)
+		unlink(control->outfile);
+}
+
+void fatal_exit(rzip_control *control)
+{
 	if (!STDOUT && !TEST_ONLY && control->outfile) {
-		if (!KEEP_BROKEN) {
+		if (!KEEP_BROKEN)
 			print_verbose("Deleting broken file %s\n", control->outfile);
-			unlink(control->outfile);
-		} else
+		else
 			print_verbose("Keeping broken file %s as requested\n", control->outfile);
 	}
+	exit_cleanup(control);
 	fprintf(control->outputfile, "Fatal error - exiting\n");
 	fflush(control->outputfile);
 	exit(LRZIP_EXIT_FAILURE);
+}
+
+/* Exit from a signal handler: no stdio, malloc or exit() handlers, which
+ * may deadlock or corrupt state if the signal interrupted them. */
+void signal_exit(rzip_control *control)
+{
+	static const char msg[] = "Interrupted\nFatal error - exiting\n";
+	static int exiting;
+
+	/* Several threads may take the signal at once; one cleans up while
+	 * the others wait for it to exit rather than resuming interrupted
+	 * work. The lock-free atomic is safe to use in a signal handler. */
+	if (__atomic_exchange_n(&exiting, 1, __ATOMIC_SEQ_CST)) {
+		for (;;)
+			pause();
+	}
+	if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) {
+		/* Nothing more can be done about it here */
+	}
+	exit_cleanup(control);
+	_exit(LRZIP_EXIT_FAILURE);
 }
 
 void setup_overhead(rzip_control *control)
