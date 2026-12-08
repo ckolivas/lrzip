@@ -46,7 +46,6 @@
 # include <arpa/inet.h>
 #endif
 #include <math.h>
-#include <utime.h>
 #include <inttypes.h>
 
 #include "md5.h"
@@ -428,16 +427,45 @@ static bool preserve_perms(rzip_control *control, int fd_in, int fd_out)
 	return true;
 }
 
-static bool preserve_times(rzip_control *control, int fd_in)
+/* Output files are created 0600 so nothing can open them before their
+ * final permissions are set. Output from STDIN has no input file to copy
+ * from: use the usual 0666 & ~umask unless it holds encrypted data. */
+static void stdin_perms(rzip_control *control, int fd_out)
 {
-	struct utimbuf times;
+	mode_t mask;
+
+	if (ENCRYPT)
+		return;
+	mask = umask(0);
+	umask(mask);
+	if (unlikely(fchmod(fd_out, 0666 & ~mask)))
+		print_verbose("Warning, unable to set permissions on %s\n", control->outfile);
+}
+
+/* Reopening a file by name could pick up a different file if the name was
+ * replaced in between; make sure both descriptors are the same file. */
+static bool same_file(int fd1, int fd2)
+{
+	struct stat st1, st2;
+
+	if (fstat(fd1, &st1) || fstat(fd2, &st2))
+		return false;
+	return st1.st_dev == st2.st_dev && st1.st_ino == st2.st_ino;
+}
+
+/* Set the times on the still open fd_out rather than by name */
+static bool preserve_times(rzip_control *control, int fd_in, int fd_out)
+{
+	struct timespec times[2];
 	struct stat st;
 
 	if (unlikely(fstat(fd_in, &st)))
 		fatal_return(("Failed to fstat input file\n"), false);
-	times.actime = 0;
-	times.modtime = st.st_mtime;
-	if (unlikely(utime(control->outfile, &times)))
+	times[0].tv_sec = 0;
+	times[0].tv_nsec = UTIME_OMIT;
+	times[1].tv_sec = st.st_mtime;
+	times[1].tv_nsec = 0;
+	if (unlikely(futimens(fd_out, times)))
 		print_verbose("Warning, unable to set time on %s\n", control->outfile);
 
 	return true;
@@ -1066,11 +1094,11 @@ bool decompress_file(rzip_control *control)
 	control->fd_in = fd_in;
 
 	if (!(TEST_ONLY | STDOUT)) {
-		fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0666);
+		fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0600);
 		if (FORCE_REPLACE && (-1 == fd_out) && (EEXIST == errno)) {
 			if (unlikely(unlink(control->outfile)))
 				fatal_return(("Failed to unlink an existing file: %s\n", control->outfile), false);
-			fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0666);
+			fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0600);
 		}
 		if (unlikely(fd_out == -1)) {
 			/* We must ensure we don't delete a file that already
@@ -1081,11 +1109,15 @@ bool decompress_file(rzip_control *control)
 		fd_hist = open(control->outfile, O_RDONLY);
 		if (unlikely(fd_hist == -1))
 			fatal_return(("Failed to open history file %s\n", control->outfile), false);
+		if (unlikely(!same_file(fd_out, fd_hist)))
+			fatal_return(("History file %s was replaced\n", control->outfile), false);
 
 		/* Can't copy permissions from STDIN */
-		if (!STDIN)
+		if (!STDIN) {
 			if (unlikely(!preserve_perms(control, fd_in, fd_out)))
 				return false;
+		} else
+			stdin_perms(control, fd_out);
 	} else {
 		fd_out = open_tmpoutfile(control);
 		if (fd_out == -1) {
@@ -1094,6 +1126,8 @@ bool decompress_file(rzip_control *control)
 			fd_hist = open(control->outfile, O_RDONLY);
 			if (unlikely(fd_hist == -1))
 				fatal_return(("Failed to open history file %s\n", control->outfile), false);
+			if (unlikely(!same_file(fd_out, fd_hist)))
+				fatal_return(("Temporary file %s was replaced\n", control->outfile), false);
 			/* Unlink temporary file as soon as possible */
 			if (unlikely(unlink(control->outfile)))
 				fatal_return(("Failed to unlink tmpfile: %s\n", control->outfile), false);
@@ -1168,13 +1202,13 @@ bool decompress_file(rzip_control *control)
 	if (TMP_OUTBUF)
 		close_tmpoutbuf(control);
 
+	if (unlikely(!STDIN && !STDOUT && !TEST_ONLY && !preserve_times(control, fd_in, fd_out)))
+		return false;
+
 	if (fd_out > 0) {
 		if (unlikely(close(fd_hist) || close(fd_out)))
 			fatal_return(("Failed to close files\n"), false);
 	}
-
-	if (unlikely(!STDIN && !STDOUT && !TEST_ONLY && !preserve_times(control, fd_in)))
-		return false;
 
 	if ( ! IS_FROM_FILE ) {
 		close(fd_in);
@@ -1637,11 +1671,11 @@ bool compress_file(rzip_control *control)
 			print_output("Output filename is: %s\n", control->outfile);
 		}
 
-		fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0666);
+		fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0600);
 		if (FORCE_REPLACE && (-1 == fd_out) && (EEXIST == errno)) {
 			if (unlikely(unlink(control->outfile)))
 				fatal_goto(("Failed to unlink an existing file: %s\n", control->outfile), error);
-			fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0666);
+			fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0600);
 		}
 		if (unlikely(fd_out == -1)) {
 			/* We must ensure we don't delete a file that already
@@ -1653,7 +1687,8 @@ bool compress_file(rzip_control *control)
 		if (!STDIN) {
 			if (unlikely(!preserve_perms(control, fd_in, fd_out)))
 				goto error;
-		}
+		} else
+			stdin_perms(control, fd_out);
 	} else {
 		control->fd_out = fd_out = open_tmpoutfile(control);
 		if (likely(fd_out != -1)) {
@@ -1690,7 +1725,7 @@ bool compress_file(rzip_control *control)
 	if (ENCRYPT)
 		release_hashes(control);
 
-	if (unlikely(!STDIN && !STDOUT && !preserve_times(control, fd_in))) {
+	if (unlikely(!STDIN && !STDOUT && !preserve_times(control, fd_in, fd_out))) {
 		fatal("Failed to preserve times on output file\n");
 		goto error;
 	}

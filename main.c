@@ -331,8 +331,14 @@ static void recurse_dirlist(char *indir, char **dirlist, size_t *entries)
 		len = snprintf(fname, sizeof(fname), "%s/%s", indir, dp->d_name);
 		if (unlikely(len < 0 || (size_t)len >= sizeof(fname)))
 			failure("Path is too long: %s/%s\n", indir, dp->d_name);
-		if (unlikely(stat(fname, &istat)))
+		/* lstat: following symlinks could loop forever or pull in
+		 * (and with -D delete) files outside the tree */
+		if (unlikely(lstat(fname, &istat)))
 			failure("Unable to stat file %s\n", fname);
+		if (S_ISLNK(istat.st_mode)) {
+			print_err("Skipping symbolic link %s\n", fname);
+			continue;
+		}
 		if (S_ISDIR(istat.st_mode)) {
 			recurse_dirlist(fname, dirlist, entries);
 			continue;
