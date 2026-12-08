@@ -756,8 +756,14 @@ static bool read_fdin(struct rzip_control *control, i64 len)
 {
 	i64 i = 0;
 
+	/* tmp_inbuf mirrors STDIN from offset 0 up to in_len, so new data
+	 * is always appended at in_len. */
+	if (unlikely(len < 0 || control->in_len < 0 ||
+		     len > control->in_maxlen - control->in_len))
+		failure_return(("STDIN read of %"PRId64" exceeds tmp_inbuf\n", len), false);
+
 	while (i < len) {
-		size_t got = fread(control->tmp_inbuf + control->in_ofs + i,
+		size_t got = fread(control->tmp_inbuf + control->in_len + i,
 				   1, (size_t)(len - i), stdin);
 
 		if (unlikely(!got))
@@ -765,18 +771,23 @@ static bool read_fdin(struct rzip_control *control, i64 len)
 				len, i), false);
 		i += got;
 	}
-	control->in_len = control->in_ofs + len;
+	control->in_len += len;
 	return true;
 }
 
-/* Dump STDIN into a temporary file */
+/* Dump STDIN into a temporary file, leaving fd_in at the current read
+ * offset so reads continue where the buffer left off. */
 static int dump_stdin(rzip_control *control)
 {
+	i64 saved_ofs = control->in_ofs;
+
 	if (unlikely(!write_fdin(control)))
 		return -1;
 	if (unlikely(!read_tmpinfile(control, control->fd_in)))
 		return -1;
 	close_tmpinbuf(control);
+	if (unlikely(lseek(control->fd_in, saved_ofs, SEEK_SET) != saved_ofs))
+		fatal_return(("Failed to restore fd_in offset in dump_stdin\n"), -1);
 	return 0;
 }
 
@@ -789,7 +800,9 @@ ssize_t read_all(rzip_control *control, int fd, void *buf, i64 len)
 
 	if (TMP_INBUF && fd == control->fd_in) {
 		/* We're decompressing from STDIN */
-		if (unlikely(control->in_ofs + len > control->in_maxlen)) {
+		if (unlikely(len < 0 || control->in_ofs < 0 || control->in_ofs > control->in_len))
+			return -1;
+		if (unlikely(len > control->in_maxlen - control->in_ofs)) {
 			/* We're unable to fit it all into the temp buffer */
 			if (dump_stdin(control)) {
 				failure_return(("Inadequate ram to %scompress from STDIN and unable to create in tmpfile",
@@ -799,7 +812,7 @@ ssize_t read_all(rzip_control *control, int fd, void *buf, i64 len)
 		}
 		if (control->in_ofs + len > control->in_len) {
 			if (unlikely(!read_fdin(control, control->in_ofs + len - control->in_len)))
-				return false;
+				return -1;
 		}
 		memcpy(buf, control->tmp_inbuf + control->in_ofs, len);
 		control->in_ofs += len;
@@ -941,26 +954,26 @@ static int seekto(rzip_control *control, struct stream_info *sinfo, i64 pos)
 
 static int read_seekto(rzip_control *control, struct stream_info *sinfo, i64 pos)
 {
-	i64 spos = pos + sinfo->initial_pos;
+	i64 spos;
+
+	if (unlikely(pos < 0 || sinfo->initial_pos < 0 ||
+		     pos > INT64_MAX - sinfo->initial_pos)) {
+		print_err("Invalid seek position %"PRId64" in read_seekto\n", pos);
+		return -1;
+	}
+	spos = pos + sinfo->initial_pos;
 
 	if (TMP_INBUF) {
 		if (spos > control->in_len) {
-			i64 len = spos - control->in_len;
-
-			if (control->in_ofs + len > control->in_maxlen) {
+			if (spos > control->in_maxlen) {
 				if (unlikely(dump_stdin(control)))
 					return -1;
 				goto fd_seek;
-			} else {
-				if (unlikely(!read_fdin(control, len)))
-					return -1;
 			}
+			if (unlikely(!read_fdin(control, spos - control->in_len)))
+				return -1;
 		}
 		control->in_ofs = spos;
-		if (unlikely(spos < 0)) {
-			print_err("Trying to seek to %"PRId64" outside tmp inbuf in read_seekto\n", spos);
-			return -1;
-		}
 		return 0;
 	}
 fd_seek:
