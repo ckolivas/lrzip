@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdexcept>
+#include <string>
 
 #ifndef uchar
 #define uchar unsigned char
@@ -22,14 +24,18 @@ typedef int64_t i64;
 #define likely(x)	__builtin_expect(!!(x), 1)
 #define unlikely(x)	__builtin_expect(!!(x), 0)
 
-/* Application-provided error sink required by libzpaq 7.x */
+/* Application-provided error sink required by libzpaq 7.x. Throw rather
+ * than exit so failures unwind to the extern "C" entry points below and
+ * are returned to lrzip as errors. */
 namespace libzpaq {
 void error(const char* msg)
 {
-	fprintf(stderr, "libzpaq error: %s\n", msg);
-	exit(1);
+	throw std::runtime_error(msg ? msg : "unknown error");
 }
 }
+
+/* Thrown by bufWrite to stop libzpaq as soon as output exceeds its bound */
+struct bufOverflow {};
 
 /*
  * Clamp to classic Compressor::startBlock levels 1..3 (min/mid/max.cfg).
@@ -115,17 +121,19 @@ struct bufWrite: public libzpaq::Writer {
 
 	void put(int c) {
 		if (*c_len < 0)
-			return;
+			throw bufOverflow();
 		if (max_len >= 0 && *c_len >= max_len) {
 			*c_len = -1;
-			return;
+			throw bufOverflow();
 		}
 		c_buf[(*c_len)++] = static_cast<uchar>(c);
 	}
 
 	void write(const char *buf, int n) {
-		if (n <= 0 || *c_len < 0)
+		if (n <= 0)
 			return;
+		if (*c_len < 0)
+			throw bufOverflow();
 		if (max_len < 0) {
 			memcpy(c_buf + *c_len, buf, (size_t)n);
 			*c_len += n;
@@ -134,13 +142,9 @@ struct bufWrite: public libzpaq::Writer {
 		{
 			i64 avail = max_len - *c_len;
 
-			if (avail <= 0) {
+			if (avail <= 0 || (i64)n > avail) {
 				*c_len = -1;
-				return;
-			}
-			if ((i64)n > avail) {
-				*c_len = -1;
-				return;
+				throw bufOverflow();
 			}
 		}
 		memcpy(c_buf + *c_len, buf, (size_t)n);
@@ -148,7 +152,53 @@ struct bufWrite: public libzpaq::Writer {
 	}
 };
 
-/* Returns -1 if the output would exceed c_size bytes. */
+/* Collects libzpaq output, used to capture block headers */
+struct strWrite: public libzpaq::Writer {
+	std::string s;
+
+	void put(int c) {
+		s += static_cast<char>(c);
+	}
+};
+
+/*
+ * lrzip only ever writes the three classic models (min/mid/max.cfg, the
+ * same in 0.6x). Decompression accepts nothing else, so libzpaq's JIT
+ * never compiles ZPAQL bytecode supplied by an archive, and component
+ * sizes and run time stay those of the known models. The reference
+ * headers come from Compressor::startBlock() itself: after "zPQ", level
+ * and type it writes the header exactly as Decompresser::hcomp() does.
+ */
+static const std::string *zpaq_model_headers()
+{
+	std::string *m = new std::string[3];
+	int level;
+
+	for (level = 1; level <= 3; level++) {
+		libzpaq::Compressor c;
+		strWrite out;
+
+		c.setOutput(&out);
+		c.startBlock(level);
+		m[level - 1] = out.s.substr(5);
+	}
+	return m;
+}
+
+static bool zpaq_known_model(const std::string &hdr)
+{
+	/* Built once, thread safe as a function-local static */
+	static const std::string *models = zpaq_model_headers();
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		if (hdr == models[i])
+			return true;
+	}
+	return false;
+}
+
+/* Returns -1 if the output would exceed c_size bytes or on libzpaq error. */
 extern "C" int zpaq_compress(uchar *c_buf, i64 *c_len, i64 c_size, uchar *s_buf, i64 s_len,
 			     int level, FILE *msgout, bool progress, long thread)
 {
@@ -162,16 +212,23 @@ extern "C" int zpaq_compress(uchar *c_buf, i64 *c_len, i64 c_size, uchar *s_buf,
 	/* Classic min/mid/max models (same family as pre-7.15 lrzip -z).
 	 * Do not use libzpaq::compress(..., "1".."5") — those are the
 	 * archiver's fast methods, not the old context-mixing levels. */
-	libzpaq::Compressor c;
+	try {
+		libzpaq::Compressor c;
 
-	c.setInput(&bufR);
-	c.setOutput(&bufW);
-	c.startBlock(classic);
-	c.startSegment();
-	c.postProcess();
-	c.compress();
-	c.endSegment(); /* no SHA-1; lrzip has its own integrity */
-	c.endBlock();
+		c.setInput(&bufR);
+		c.setOutput(&bufW);
+		c.startBlock(classic);
+		c.startSegment();
+		c.postProcess();
+		c.compress();
+		c.endSegment(); /* no SHA-1; lrzip has its own integrity */
+		c.endBlock();
+	} catch (const bufOverflow &) {
+		return -1;
+	} catch (const std::exception &e) {
+		fprintf(stderr, "libzpaq error: %s\n", e.what());
+		return -1;
+	}
 	return (*c_len < 0) ? -1 : 0;
 }
 
@@ -185,8 +242,41 @@ extern "C" int zpaq_decompress(uchar *s_buf, i64 *d_len, uchar *c_buf, i64 c_len
 	bufRead bufR(c_buf, &c_len, total_len, &last_pct, progress, thread, msgout);
 	bufWrite bufW(s_buf, d_len, expected_len);
 
-	libzpaq::decompress(&bufR, &bufW);
-	if (*d_len < 0)
+	try {
+		libzpaq::Decompresser d;
+
+		d.setInput(&bufR);
+		d.setOutput(&bufW);
+		while (d.findBlock()) {
+			strWrite hdr;
+
+			d.hcomp(&hdr);
+			if (unlikely(!zpaq_known_model(hdr.s))) {
+				fprintf(stderr, "libzpaq error: unrecognised zpaq model in archive\n");
+				return -1;
+			}
+			while (d.findFilename()) {
+				strWrite pcomp;
+
+				d.readComment();
+				/* Load any postprocessor without running it;
+				 * lrzip never writes one. */
+				d.decompress(0);
+				if (unlikely(d.pcomp(&pcomp))) {
+					fprintf(stderr, "libzpaq error: unexpected zpaq postprocessor in archive\n");
+					return -1;
+				}
+				d.decompress();
+				d.readSegmentEnd();
+			}
+		}
+	} catch (const bufOverflow &) {
 		return -1; /* write past expected_len / corrupt input */
+	} catch (const std::exception &e) {
+		fprintf(stderr, "libzpaq error: %s\n", e.what());
+		return -1;
+	}
+	if (*d_len < 0)
+		return -1;
 	return 0;
 }

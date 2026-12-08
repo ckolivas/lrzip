@@ -80,13 +80,15 @@ void allocx(U8* &p, int &n, int newsize) {
     n=0;
   }
   if (newsize>0) {
+    // lrzip: map writable only; protectx() makes the assembled code
+    // executable and read only (W^X).
 #ifdef unix
-    p=(U8*)mmap(0, newsize, PROT_READ|PROT_WRITE|PROT_EXEC,
+    p=(U8*)mmap(0, newsize, PROT_READ|PROT_WRITE,
                 MAP_PRIVATE|MAP_ANON, -1, 0);
     if ((void*)p==MAP_FAILED) p=0;
 #else
     p=(U8*)VirtualAlloc(0, newsize, MEM_RESERVE|MEM_COMMIT,
-                        PAGE_EXECUTE_READWRITE);
+                        PAGE_READWRITE);
 #endif
     if (p)
       n=newsize;
@@ -97,6 +99,22 @@ void allocx(U8* &p, int &n, int newsize) {
   }
 #endif
 }
+
+// lrzip: switch n bytes of assembled JIT code at p from writable to
+// executable and read only. Nothing writes to it afterwards; allocx()
+// unmaps it when freeing or resizing.
+#ifndef NOJIT
+static void protectx(U8* p, int n) {
+#ifdef unix
+  if (mprotect(p, n, PROT_READ|PROT_EXEC))
+    error("mprotect failed");
+#else
+  DWORD old;
+  if (!VirtualProtect(p, n, PAGE_EXECUTE_READ, &old))
+    error("VirtualProtect failed");
+#endif
+}
+#endif
 
 //////////////////////////// SHA1 ////////////////////////////
 
@@ -4600,6 +4618,7 @@ int Predictor::predict() {
     }
     if (!pcode || n<15 || pcode_size<15)
       error("run JIT failed");
+    protectx(pcode, pcode_size);
   }
   assert(pcode && pcode[0]);
   return ((int(*)(Predictor*))&pcode[10])(this);
@@ -4645,6 +4664,7 @@ void ZPAQL::run(U32 input) {
     }
     if (!rcode || n<10 || rcode_size<10)
       error("run JIT failed");
+    protectx(rcode, rcode_size);
   }
   a=input;
   const U32 rc=((int(*)())(&rcode[0]))();
