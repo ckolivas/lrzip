@@ -1697,7 +1697,8 @@ static void *compthread(void *data)
 
 	if (unlikely(setpriority(PRIO_PROCESS, 0, control->nice_val) == -1)) {
 		print_err("Warning, unable to set thread nice value %d...Resetting to %d\n", control->nice_val, control->current_priority);
-		setpriority(PRIO_PROCESS, 0, (control->nice_val=control->current_priority));
+		/* Workers share control; do not write nice_val from here */
+		setpriority(PRIO_PROCESS, 0, control->current_priority);
 	}
 	cti->c_type = CTYPE_NONE;
 	cti->c_len = cti->s_len;
@@ -2055,7 +2056,8 @@ static void *ucompthread(void *data)
 
 	if (unlikely(setpriority(PRIO_PROCESS, 0, control->nice_val) == -1)) {
 		print_err("Warning, unable to set thread nice value %d...Resetting to %d\n", control->nice_val, control->current_priority);
-		setpriority(PRIO_PROCESS, 0, (control->nice_val=control->current_priority));
+		/* Workers share control; do not write nice_val from here */
+		setpriority(PRIO_PROCESS, 0, control->current_priority);
 	}
 
 	/* Authenticate before any backend or consumer sees the plaintext. */

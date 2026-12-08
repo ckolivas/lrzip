@@ -735,7 +735,11 @@ bool lrz_aead_kdf_setup(rzip_control *control)
 	return true;
 }
 
-static void aead_next_nonce(rzip_control *control, int key_id,
+/* Each nonce must be used once per key. Sealing is serialised by the
+ * compression output order today, but take sequence numbers atomically
+ * so concurrent sealing could never reuse one, and fail rather than
+ * wrap. */
+static bool aead_next_nonce(rzip_control *control, int key_id,
 			    uchar nonce[LRZ_AEAD_NONCE_LEN])
 {
 	uint64_t seq;
@@ -743,12 +747,15 @@ static void aead_next_nonce(rzip_control *control, int key_id,
 
 	memcpy(nonce, control->aead_nonce_prefix, 4);
 	if (key_id == LRZ_AEAD_KEY_HDR)
-		seq = ++control->aead_hdr_seq;
+		seq = __atomic_add_fetch(&control->aead_hdr_seq, 1, __ATOMIC_RELAXED);
 	else
-		seq = ++control->aead_data_seq;
+		seq = __atomic_add_fetch(&control->aead_data_seq, 1, __ATOMIC_RELAXED);
+	if (unlikely(!seq))
+		return false;
 	/* seq as little-endian in nonce[4..11] */
 	for (i = 0; i < 8; i++)
 		nonce[4 + i] = (uchar)(seq >> (8 * i));
+	return true;
 }
 
 static const uchar *aead_key(const rzip_control *control, int key_id)
@@ -770,7 +777,8 @@ bool lrz_aead_seal(rzip_control *control, int key_id,
 	if (key_id != LRZ_AEAD_KEY_HDR && key_id != LRZ_AEAD_KEY_DATA)
 		return false;
 
-	aead_next_nonce(control, key_id, nonce);
+	if (unlikely(!aead_next_nonce(control, key_id, nonce)))
+		return false;
 	if (gcm_aes_encrypt(aead_key(control, key_id), 256, nonce,
 			    aad, aad_len, pt, pt_len,
 			    out + LRZ_AEAD_NONCE_LEN, tag) != 0)

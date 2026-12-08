@@ -871,12 +871,16 @@ recursion:
 			bool ok;
 
 			memcpy(&local_control, &base_control, sizeof(rzip_control));
+			/* A copied pthread mutex is not a usable mutex */
+			if (unlikely(!init_mutex(&local_control, &local_control.control_lock)))
+				exit(LRZIP_EXIT_FAILURE);
 			if (DECOMPRESS || TEST_ONLY)
 				ok = decompress_file(&local_control);
 			else if (INFO)
 				ok = get_fileinfo(&local_control);
 			else
 				ok = compress_file(&local_control);
+			pthread_mutex_destroy(&local_control.control_lock);
 
 			/* Fatal paths already exit via fatal_exit(); soft failures
 			 * return false and must still fail the process. */
