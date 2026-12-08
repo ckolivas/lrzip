@@ -186,10 +186,12 @@ static int zpaq_compress_buf(rzip_control *control, struct compress_thread *cthr
 
 	c_len = 0;
 
-	zpaq_compress(c_buf, &c_len, cthread->s_buf, cthread->s_len, control->compression_level / 4 + 1,
-		      control->msgout, SHOW_PROGRESS ? true: false, thread);
-
-	if (unlikely(c_len >= cthread->c_len)) {
+	/* Output beyond c_size is treated as incompressible rather than
+	 * written past the end of c_buf. */
+	if (zpaq_compress(c_buf, &c_len, c_size, cthread->s_buf, cthread->s_len,
+			  control->compression_level / 4 + 1, control->msgout,
+			  SHOW_PROGRESS ? true: false, thread) < 0 ||
+	    unlikely(c_len >= cthread->c_len)) {
 		print_maxverbose("Incompressible block\n");
 		/* Incompressible, leave as CTYPE_NONE */
 		dealloc(c_buf);

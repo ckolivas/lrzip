@@ -148,15 +148,16 @@ struct bufWrite: public libzpaq::Writer {
 	}
 };
 
-extern "C" void zpaq_compress(uchar *c_buf, i64 *c_len, uchar *s_buf, i64 s_len,
-			      int level, FILE *msgout, bool progress, long thread)
+/* Returns -1 if the output would exceed c_size bytes. */
+extern "C" int zpaq_compress(uchar *c_buf, i64 *c_len, i64 c_size, uchar *s_buf, i64 s_len,
+			     int level, FILE *msgout, bool progress, long thread)
 {
 	i64 total_len = s_len;
 	int last_pct = 100;
 	int classic = zpaq_classic_level(level);
 
 	bufRead bufR(s_buf, &s_len, total_len, &last_pct, progress, thread, msgout);
-	bufWrite bufW(c_buf, c_len);
+	bufWrite bufW(c_buf, c_len, c_size);
 
 	/* Classic min/mid/max models (same family as pre-7.15 lrzip -z).
 	 * Do not use libzpaq::compress(..., "1".."5") — those are the
@@ -171,6 +172,7 @@ extern "C" void zpaq_compress(uchar *c_buf, i64 *c_len, uchar *s_buf, i64 s_len,
 	c.compress();
 	c.endSegment(); /* no SHA-1; lrzip has its own integrity */
 	c.endBlock();
+	return (*c_len < 0) ? -1 : 0;
 }
 
 extern "C" int zpaq_decompress(uchar *s_buf, i64 *d_len, uchar *c_buf, i64 c_len,
