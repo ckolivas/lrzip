@@ -149,7 +149,7 @@ Notice:
 			return 1
 		}
 		lrztar_fix_lrzip_args p fixed
-		lrzip "${fixed[@]}" "$s"
+		lrzip "${fixed[@]}" -- "$s"
 		return $?
 	}
 
@@ -205,13 +205,16 @@ Notice:
 			[[ -n $x ]] && fixed+=("$x")
 		done
 		p=("${fixed[@]}")
-		[ ! -z "$s" ] && {
-			lrzcat "${p[@]}" "$s" | tar x -C "$i"
-			x=$?
-		} || {
+		# Fail if either lrzcat (corrupt or tampered archive) or tar does.
+		local ps
+		if [[ -n $s ]]; then
+			lrzcat "${p[@]}" -- "$s" | tar x -C "$i"
+			ps=("${PIPESTATUS[@]}")
+		else
 			lrzcat "${p[@]}" | tar x -C "$i"
-			x=$?
-		}
+			ps=("${PIPESTATUS[@]}")
+		fi
+		x=$(( ps[0] != 0 ? ps[0] : ps[1] ))
 	} || {
 		# Compress path: tar | lrzip. Normalize -e PASS / -N for non-compat lrzip.
 		local fixed=()
@@ -240,6 +243,12 @@ Notice:
 						break
 					}
 				done
+				# strip empty slots from cleared -O entries
+				fixed=()
+				for x in "${p[@]}"; do
+					[[ -n $x ]] && fixed+=("$x")
+				done
+				p=("${fixed[@]}")
 			fi
 			s="${s%/}"
 			p+=(-o "$i/${s##*/}.tar.${vopt[v_S]}")
@@ -251,8 +260,9 @@ Notice:
 				return 1
 			}
 		fi
-		tar c "$s" | lrzip "${p[@]}"
-		x=$?
+		tar c -- "$s" | lrzip "${p[@]}"
+		local ps=("${PIPESTATUS[@]}")
+		x=$(( ps[0] != 0 ? ps[0] : ps[1] ))
 	}
 	return $x
 }
