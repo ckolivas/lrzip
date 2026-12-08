@@ -55,6 +55,7 @@ libtmplrzip_la_SOURCES = \
   gcm.h \
   sha4.c \
   sha4.h \
+  wipe.h \
   libzpaq/libzpaq.cpp \
   libzpaq/libzpaq.h \
   libzpaq/zpaq_lrzip.cpp

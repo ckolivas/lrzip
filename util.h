@@ -20,6 +20,7 @@
 #define LRZIP_UTIL_H
 
 #include "lrzip_private.h"
+#include "wipe.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -127,9 +128,6 @@ bool read_config(rzip_control *control);
 void lrz_stretch(rzip_control *control);
 void lrz_stretch2(rzip_control *control);
 bool lrz_crypt(const rzip_control *control, uchar *buf, i64 len, const uchar *salt, int encrypt);
-
-/* Secure wipe */
-void lrz_secure_wipe(void *p, size_t n);
 
 /* Suite-3: derive aead_key_hdr / aead_key_data from password + CryptoDesc salt */
 bool lrz_aead_kdf_setup(rzip_control *control);

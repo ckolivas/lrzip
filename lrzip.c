@@ -904,13 +904,13 @@ retry_pass:
 		}
 		termios_p.c_lflag |= ECHO;
 		tcsetattr(fileno(stdin), 0, &termios_p);
-		memset(testphrase, 0, PASS_LEN);
+		lrz_secure_wipe(testphrase, PASS_LEN);
 	}
 	memcpy(control->salt_pass, control->salt, SALT_LEN);
 	memcpy(control->salt_pass + SALT_LEN, passphrase, PASS_LEN - SALT_LEN);
 	if (ENCRYPT_AEAD) {
 		if (unlikely(!lrz_aead_kdf_setup(control))) {
-			memset(passphrase, 0, PASS_LEN);
+			lrz_secure_wipe(passphrase, PASS_LEN);
 			munlock(passphrase, PASS_LEN);
 			munlock(testphrase, PASS_LEN);
 			dealloc(testphrase);
@@ -919,7 +919,7 @@ retry_pass:
 		}
 	} else
 		lrz_stretch(control);
-	memset(passphrase, 0, PASS_LEN);
+	lrz_secure_wipe(passphrase, PASS_LEN);
 	munlock(passphrase, PASS_LEN);
 	munlock(testphrase, PASS_LEN);
 	dealloc(testphrase);
@@ -929,11 +929,13 @@ retry_pass:
 
 static void release_hashes(rzip_control *control)
 {
-	memset(control->salt_pass, 0, PASS_LEN);
-	memset(control->hash, 0, HASH_LEN);
+	lrz_secure_wipe(control->salt_pass, PASS_LEN);
+	lrz_secure_wipe(control->hash, HASH_LEN);
 	lrz_secure_wipe(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
 	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 	lrz_secure_wipe(control->aead_salt, LRZ_AEAD_SALT_LEN);
+	munlock(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
+	munlock(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 	munlock(control->salt_pass, PASS_LEN);
 	munlock(control->hash, HASH_LEN);
 	dealloc(control->salt_pass);

@@ -30,6 +30,7 @@
  */
 
 #include "sha4.h"
+#include "wipe.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -320,7 +321,7 @@ void sha4( const unsigned char *input, int ilen,
     sha4_update( &ctx, input, ilen );
     sha4_finish( &ctx, output );
 
-    memset( &ctx, 0, sizeof( sha4_context ) );
+    lrz_secure_wipe( &ctx, sizeof( sha4_context ) );
 }
 
 /* HMAC-SHA512 for a 64-byte message with both 128-byte key pads prehashed. */
@@ -344,6 +345,6 @@ void sha4_hmac64( const sha4_context *inner, const sha4_context *outer,
     for( i = 0; i < 8; i++ )
         PUT_UINT64_BE( ctx.state[i], output, i * 8 );
 
-    memset( &ctx, 0, sizeof( ctx ) );
-    memset( block, 0, sizeof( block ) );
+    lrz_secure_wipe( &ctx, sizeof( ctx ) );
+    lrz_secure_wipe( block, sizeof( block ) );
 }

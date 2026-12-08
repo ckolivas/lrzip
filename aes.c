@@ -31,6 +31,7 @@
  */
 
 #include "aes.h"
+#include "wipe.h"
 
 #include <string.h>
 #if defined(__AES__) && defined(__SSE2__)
@@ -325,7 +326,7 @@ int aes_setkey_dec( aes_context *ctx, const unsigned char *key, int keysize )
     *RK++ = *SK++;
     *RK++ = *SK++;
 
-    memset( &cty, 0, sizeof( aes_context ) );
+    lrz_secure_wipe( &cty, sizeof( aes_context ) );
 
     return( 0 );
 }

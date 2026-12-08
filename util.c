@@ -100,6 +100,15 @@ void fatal_exit(rzip_control *control)
 	termios_p.c_lflag |= ECHO;
 	tcsetattr(fileno(stdin), 0, &termios_p);
 
+	/* Do not leave key material behind on the way out. Wipe only:
+	 * other threads may still hold these, so nothing is freed. */
+	if (control->salt_pass)
+		lrz_secure_wipe(control->salt_pass, PASS_LEN);
+	if (control->hash)
+		lrz_secure_wipe(control->hash, HASH_LEN);
+	lrz_secure_wipe(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
+	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
+
 	unlink_files(control);
 	if (!STDOUT && !TEST_ONLY && control->outfile) {
 		if (!KEEP_BROKEN) {
@@ -384,7 +393,7 @@ static void lrz_keygen(const rzip_control *control, const uchar *salt, uchar *ke
 	memcpy(buf + HASH_LEN + SALT_LEN, control->salt_pass, control->salt_pass_len);
 	sha4(buf, HASH_LEN + SALT_LEN + control->salt_pass_len, iv, 0);
 
-	memset(buf, 0, sizeof(buf));
+	lrz_secure_wipe(buf, sizeof(buf));
 	munlock(buf, sizeof(buf));
 }
 
@@ -446,9 +455,11 @@ bool lrz_crypt(const rzip_control *control, uchar *buf, i64 len, const uchar *sa
 
 	ret = true;
 error:
-	memset(&aes_ctx, 0, sizeof(aes_ctx));
-	memset(iv, 0, HASH_LEN);
-	memset(key, 0, HASH_LEN);
+	lrz_secure_wipe(&aes_ctx, sizeof(aes_ctx));
+	lrz_secure_wipe(iv, HASH_LEN);
+	lrz_secure_wipe(key, HASH_LEN);
+	lrz_secure_wipe(tmp0, CBC_LEN);
+	lrz_secure_wipe(tmp1, CBC_LEN);
 	munlock(&aes_ctx, sizeof(aes_ctx));
 	munlock(iv, HASH_LEN);
 	munlock(key, HASH_LEN);
@@ -471,17 +482,11 @@ void lrz_stretch(rzip_control *control)
 		sha4_update(&ctx, control->salt_pass, control->salt_pass_len);
 	}
 	sha4_finish(&ctx, control->hash);
-	memset(&ctx, 0, sizeof(ctx));
+	lrz_secure_wipe(&ctx, sizeof(ctx));
 	munlock(&ctx, sizeof(ctx));
 }
 
 #include "gcm.h"
-
-void lrz_secure_wipe(void *p, size_t n)
-{
-	if (p && n)
-		memset(p, 0, n);
-}
 
 /* Prehash the fixed HMAC pads once for repeated use with the same key. */
 struct hmac_sha512_state {
@@ -647,22 +652,28 @@ bool lrz_aead_kdf_setup(rzip_control *control)
 		return false;
 
 	print_maxverbose("PBKDF2-HMAC-SHA512 iterations %u\n", control->aead_iters);
+	/* Keep the derived keys out of swap like salt_pass and hash;
+	 * release_hashes() wipes and unlocks them. */
+	mlock(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
+	mlock(control->aead_key_data, LRZ_AEAD_KEY_LEN);
+	mlock(master, sizeof(master));
 	if (!pbkdf2_sha512(pass, pass_len, control->aead_salt, LRZ_AEAD_SALT_LEN,
-			   control->aead_iters, master, HASH_LEN))
-		return false;
-	if (!hkdf_expand_sha512(master, HASH_LEN, "lrzip-v3-hdr", 12,
-				control->aead_key_hdr, LRZ_AEAD_KEY_LEN))
-		return false;
-	if (!hkdf_expand_sha512(master, HASH_LEN, "lrzip-v3-data", 13,
-				control->aead_key_data, LRZ_AEAD_KEY_LEN))
-		return false;
-	if (!get_rand(control, control->aead_nonce_prefix, 4)) {
+			   control->aead_iters, master, HASH_LEN) ||
+	    !hkdf_expand_sha512(master, HASH_LEN, "lrzip-v3-hdr", 12,
+				control->aead_key_hdr, LRZ_AEAD_KEY_LEN) ||
+	    !hkdf_expand_sha512(master, HASH_LEN, "lrzip-v3-data", 13,
+				control->aead_key_data, LRZ_AEAD_KEY_LEN) ||
+	    !get_rand(control, control->aead_nonce_prefix, 4)) {
 		lrz_secure_wipe(master, sizeof(master));
+		munlock(master, sizeof(master));
+		lrz_secure_wipe(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
+		lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 		return false;
 	}
 	control->aead_hdr_seq = 0;
 	control->aead_data_seq = 0;
 	lrz_secure_wipe(master, sizeof(master));
+	munlock(master, sizeof(master));
 	return true;
 }
 

@@ -8,6 +8,7 @@
 
 #include "gcm.h"
 #include "aes.h"
+#include "wipe.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -220,6 +221,8 @@ static void ghash(const unsigned char H[16],
 #else
 	memcpy(y, state.y, 16);
 #endif
+	lrz_secure_wipe(&state, sizeof(state));
+	lrz_secure_wipe(x, sizeof(x));
 }
 
 
@@ -298,7 +301,7 @@ static void gcm_ctr(aes_context *ctx, unsigned char counter[16],
 		out += n;
 		len -= n;
 	}
-	memset(stream, 0, sizeof(stream));
+	lrz_secure_wipe(stream, sizeof(stream));
 }
 
 static int gcm_prepare(aes_context *ctx, const unsigned char *key, int keybits,
@@ -352,12 +355,12 @@ int gcm_aes_encrypt(const unsigned char *key, int keybits,
 	xor_block(tag, E0, S);
 	rc = 0;
 out:
-	memset(H, 0, sizeof(H));
-	memset(J0, 0, sizeof(J0));
-	memset(E0, 0, sizeof(E0));
-	memset(counter, 0, sizeof(counter));
-	memset(S, 0, sizeof(S));
-	memset(&ctx, 0, sizeof(ctx));
+	lrz_secure_wipe(H, sizeof(H));
+	lrz_secure_wipe(J0, sizeof(J0));
+	lrz_secure_wipe(E0, sizeof(E0));
+	lrz_secure_wipe(counter, sizeof(counter));
+	lrz_secure_wipe(S, sizeof(S));
+	lrz_secure_wipe(&ctx, sizeof(ctx));
 	return rc;
 }
 
@@ -395,12 +398,12 @@ int gcm_aes_decrypt(const unsigned char *key, int keybits,
 		gcm_ctr(&ctx, counter, ct, ct_len, pt);
 	rc = 0;
 out:
-	memset(H, 0, sizeof(H));
-	memset(J0, 0, sizeof(J0));
-	memset(E0, 0, sizeof(E0));
-	memset(counter, 0, sizeof(counter));
-	memset(S, 0, sizeof(S));
-	memset(expect, 0, sizeof(expect));
-	memset(&ctx, 0, sizeof(ctx));
+	lrz_secure_wipe(H, sizeof(H));
+	lrz_secure_wipe(J0, sizeof(J0));
+	lrz_secure_wipe(E0, sizeof(E0));
+	lrz_secure_wipe(counter, sizeof(counter));
+	lrz_secure_wipe(S, sizeof(S));
+	lrz_secure_wipe(expect, sizeof(expect));
+	lrz_secure_wipe(&ctx, sizeof(ctx));
 	return rc;
 }
