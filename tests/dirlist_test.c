@@ -81,11 +81,13 @@ static void *test_realloc(void *ptr, size_t size)
 #define readdir test_readdir
 #define closedir test_closedir
 #define stat(...) test_stat(__VA_ARGS__)
+#define lstat(...) test_stat(__VA_ARGS__)
 #define realloc test_realloc
 #define main lrzip_main
 #include "../main.c"
 #undef main
 #undef realloc
+#undef lstat
 #undef stat
 #undef closedir
 #undef readdir
