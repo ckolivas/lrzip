@@ -293,28 +293,66 @@ static long parse_long_range(rzip_control *control __UNUSED__, const char *arg,
 	return val;
 }
 
-/* Read a password from the first line of path for --passphrase-file */
-static char *read_passphrase_file(rzip_control *control, const char *path)
+/* control->passphrase is always a locked PASS_LEN buffer of our own, so
+ * it can be wiped on the way out however the password was supplied. */
+static char *alloc_passphrase(rzip_control *control)
 {
 	char *pass;
-	size_t len;
-	FILE *fp;
 
 	pass = calloc(PASS_LEN, 1);
 	if (unlikely(!pass))
 		fatal("Failed to allocate passphrase buffer\n");
-	fp = fopen(path, "r");
-	if (unlikely(!fp))
+	mlock(pass, PASS_LEN);
+	return pass;
+}
+
+static void clear_passphrase(rzip_control *control)
+{
+	char *pass = control->passphrase;
+
+	if (!pass)
+		return;
+	/* The signal handler wipes through local_control's copy, so let go
+	 * of every copy before the memory is freed */
+	control->passphrase = local_control.passphrase = NULL;
+	lrz_secure_wipe(pass, PASS_LEN);
+	munlock(pass, PASS_LEN);
+	dealloc(pass);
+}
+
+/* Read a password from the first line of path for --passphrase-file.
+ * Read it a byte at a time straight into locked memory, so no stdio
+ * buffer keeps a copy and nothing past the first line is read. It is
+ * cut at the same length as a typed or --encrypt password. */
+static char *read_passphrase_file(rzip_control *control, const char *path)
+{
+	size_t len = 0;
+	ssize_t ret;
+	char *pass;
+	int fd;
+
+	pass = alloc_passphrase(control);
+	fd = open(path, O_RDONLY);
+	if (unlikely(fd == -1))
 		fatal("Failed to open passphrase file %s\n", path);
-	if (unlikely(!fgets(pass, PASS_LEN - SALT_LEN, fp)))
-		pass[0] = '\0';
-	fclose(fp);
-	len = strlen(pass);
-	while (len && (pass[len - 1] == '\n' || pass[len - 1] == '\r'))
+	while (len < PASS_LEN - SALT_LEN - 1) {
+		ret = read(fd, pass + len, 1);
+		if (ret == -1 && errno == EINTR)
+			continue;
+		if (unlikely(ret == -1)) {
+			lrz_secure_wipe(pass, PASS_LEN);
+			fatal("Failed to read passphrase file %s\n", path);
+		}
+		if (!ret || pass[len] == '\n')
+			break;
+		len++;
+	}
+	close(fd);
+	pass[len] = '\0';
+	while (len && pass[len - 1] == '\r')
 		pass[--len] = '\0';
 	if (unlikely(!len))
 		failure("Empty passphrase in %s\n", path);
-	mlock(pass, PASS_LEN);
 	return pass;
 }
 
@@ -488,7 +526,11 @@ int main(int argc, char *argv[])
 			 * --legacy-encrypt → 0.6 AES-128-CBC (magic[22]=1).
 			 * On decompress/test: only supplies the password;
 			 * ENCRYPT* flags come from archive magic. */
-			control->passphrase = optarg;
+			clear_passphrase(control);
+			if (optarg) {
+				control->passphrase = alloc_passphrase(control);
+				strncpy(control->passphrase, optarg, PASS_LEN - SALT_LEN - 1);
+			}
 			control->flags |= FLAG_ENCRYPT;
 			if (!ENCRYPT_LEGACY)
 				control->flags |= FLAG_ENCRYPT_AEAD;
@@ -500,6 +542,7 @@ int main(int argc, char *argv[])
 		case 'G':
 			/* Like --encrypt=PASSWORD without putting the password
 			 * on the command line where other users can see it. */
+			clear_passphrase(control);
 			control->passphrase = read_passphrase_file(control, optarg);
 			control->flags |= FLAG_ENCRYPT;
 			if (!ENCRYPT_LEGACY)
@@ -884,8 +927,10 @@ recursion:
 
 			/* Fatal paths already exit via fatal_exit(); soft failures
 			 * return false and must still fail the process. */
-			if (!ok)
+			if (!ok) {
+				clear_passphrase(&base_control);
 				exit(LRZIP_EXIT_FAILURE);
+			}
 		}
 
 		/* compute total time */
@@ -901,5 +946,6 @@ recursion:
 			goto recursion;
 	}
 
+	clear_passphrase(&base_control);
 	return LRZIP_EXIT_SUCCESS;
 }

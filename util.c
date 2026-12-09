@@ -116,6 +116,8 @@ static void exit_cleanup(rzip_control *control)
 		lrz_secure_wipe(control->salt_pass, PASS_LEN);
 	if (control->hash)
 		lrz_secure_wipe(control->hash, HASH_LEN);
+	if (control->passphrase)
+		lrz_secure_wipe(control->passphrase, PASS_LEN);
 	lrz_secure_wipe(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
 	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 
