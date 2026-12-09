@@ -980,6 +980,22 @@ static void md5_drain(rzip_control *control)
 	cksem_post(control, &control->cksumsem);
 }
 
+/* The hash table is probed at random, so with small pages nearly every
+ * probe misses the TLB. Ask for huge pages where THP is only enabled on
+ * request. A large calloc is mmapped and not yet touched, so only its
+ * huge page aligned interior can be advised. */
+static void advise_huge_pages(void *buf, size_t len)
+{
+#ifdef MADV_HUGEPAGE
+	const uintptr_t huge = 2 * 1024 * 1024;
+	uintptr_t start = ((uintptr_t)buf + huge - 1) & ~(huge - 1);
+	uintptr_t end = ((uintptr_t)buf + len) & ~(huge - 1);
+
+	if (end > start)
+		madvise((void *)start, end - start, MADV_HUGEPAGE);
+#endif
+}
+
 static inline void hash_search(rzip_control *control, struct rzip_state *st,
 			       double pct_base, double pct_multiple)
 {
@@ -1040,6 +1056,7 @@ static inline void hash_search(rzip_control *control, struct rzip_state *st,
 			}
 			if (unlikely(!st->hash_table))
 				failure("Failed to allocate hash table in hash_search\n");
+			advise_huge_pages(st->hash_table, (size_t)mem);
 			st->hash_bits = bits;
 			st->hash_wide = wide;
 			print_maxverbose("hash slots = %"PRId64" bits = %d wide = %d (%.1fMB, level %luMB)\n",
