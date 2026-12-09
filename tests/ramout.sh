@@ -15,6 +15,8 @@ yes abc 2>/dev/null | head -c 67108864 > "$WORK/input"
 cmp "$WORK/input" "$WORK/output"
 # Testing reconstructs in the same buffer and spills to a temporary file.
 "$LRZIP" -Q -t -m 1 "$WORK/archive.lrz"
+# Nothing is written when testing, so -c must not check a file.
+"$LRZIP" -Q -d -t -c "$WORK/archive.lrz" 2> /dev/null
 
 # A digest error must still leave partial output when -K requests it.
 cp "$WORK/archive.lrz" "$WORK/bad.lrz"

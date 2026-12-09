@@ -908,6 +908,9 @@ recursion:
 			} else if (STDOUT) {
 				print_err("Can't check file written when writing to stdout. Checking disabled.\n");
 				control->flags &= ~FLAG_CHECK;
+			} else if (TEST_ONLY) {
+				print_err("No file is written when testing. Checking disabled.\n");
+				control->flags &= ~FLAG_CHECK;
 			}
 		}
 
