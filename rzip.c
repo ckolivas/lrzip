@@ -984,7 +984,7 @@ static void md5_drain(rzip_control *control)
  * probe misses the TLB. Ask for huge pages where THP is only enabled on
  * request. A large calloc is mmapped and not yet touched, so only its
  * huge page aligned interior can be advised. */
-static void advise_huge_pages(void *buf, size_t len)
+static void advise_huge_pages(void *buf __UNUSED__, size_t len __UNUSED__)
 {
 #ifdef MADV_HUGEPAGE
 	const uintptr_t huge = 2 * 1024 * 1024;
