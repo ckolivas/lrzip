@@ -627,7 +627,7 @@ static bool pbkdf2_sha512(const uchar *pass, size_t pass_len,
 
 	hmac_sha512_init(&state, pass, pass_len);
 	while (offset < dk_len) {
-		size_t i, j, take;
+		size_t take;
 		size_t blen;
 
 		/* U1 = HMAC(pass, salt || INT(block_index)) */
@@ -639,11 +639,7 @@ static bool pbkdf2_sha512(const uchar *pass, size_t pass_len,
 		blen = salt_len + 4;
 		hmac_sha512_run(&state, block, blen, U);
 		memcpy(T, U, 64);
-		for (i = 1; i < iters; i++) {
-			sha4_hmac64(&state.inner, &state.outer, U, U);
-			for (j = 0; j < 64; j++)
-				T[j] ^= U[j];
-		}
+		sha4_pbkdf2_iter(&state.inner, &state.outer, U, T, iters - 1);
 		take = MIN(dk_len - offset, (size_t)64);
 		memcpy(out + offset, T, take);
 		offset += take;

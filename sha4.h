@@ -90,8 +90,9 @@ void sha4( const unsigned char *input, int ilen,
            unsigned char output[64], int is384 );
 
 /* Both contexts must contain the state after hashing one SHA512 key pad. */
-void sha4_hmac64( const sha4_context *inner, const sha4_context *outer,
-                  const unsigned char input[64], unsigned char output[64] );
+void sha4_pbkdf2_iter( const sha4_context *inner, const sha4_context *outer,
+                       unsigned char u[64], unsigned char t[64],
+                       unsigned int count );
 
 #ifdef __cplusplus
 }

@@ -149,10 +149,14 @@ void sha4_starts( sha4_context *ctx, int is384 )
     ctx->is384 = is384;
 }
 
-static void sha4_process( sha4_context *ctx, const unsigned char data[128] )
+/*
+ * Compress one block whose 16 message words are already in W[0..15].
+ * W[16..79] receive the message schedule; W[0..15] are left intact.
+ */
+static void sha4_process_words( unsigned int64 state[8], unsigned int64 W[80] )
 {
     int i;
-    unsigned int64 temp1, temp2, W[80];
+    unsigned int64 temp1, temp2;
     unsigned int64 A, B, C, D, E, F, G, H;
 
 #define  SHR(x,n) (x >> n)
@@ -174,25 +178,20 @@ static void sha4_process( sha4_context *ctx, const unsigned char data[128] )
     d += temp1; h = temp1 + temp2;              \
 }
 
-    for( i = 0; i < 16; i++ )
-    {
-        GET_UINT64_BE( W[i], data, i << 3 );
-    }
-
-    for( ; i < 80; i++ )
+    for( i = 16; i < 80; i++ )
     {
         W[i] = S1(W[i -  2]) + W[i -  7] +
                S0(W[i - 15]) + W[i - 16];
     }
 
-    A = ctx->state[0];
-    B = ctx->state[1];
-    C = ctx->state[2];
-    D = ctx->state[3];
-    E = ctx->state[4];
-    F = ctx->state[5];
-    G = ctx->state[6];
-    H = ctx->state[7];
+    A = state[0];
+    B = state[1];
+    C = state[2];
+    D = state[3];
+    E = state[4];
+    F = state[5];
+    G = state[6];
+    H = state[7];
     i = 0;
 
     do
@@ -208,14 +207,26 @@ static void sha4_process( sha4_context *ctx, const unsigned char data[128] )
     }
     while( i < 80 );
 
-    ctx->state[0] += A;
-    ctx->state[1] += B;
-    ctx->state[2] += C;
-    ctx->state[3] += D;
-    ctx->state[4] += E;
-    ctx->state[5] += F;
-    ctx->state[6] += G;
-    ctx->state[7] += H;
+    state[0] += A;
+    state[1] += B;
+    state[2] += C;
+    state[3] += D;
+    state[4] += E;
+    state[5] += F;
+    state[6] += G;
+    state[7] += H;
+}
+
+static void sha4_process( sha4_context *ctx, const unsigned char data[128] )
+{
+    unsigned int64 W[80];
+    int i;
+
+    for( i = 0; i < 16; i++ )
+    {
+        GET_UINT64_BE( W[i], data, i << 3 );
+    }
+    sha4_process_words( ctx->state, W );
 }
 
 /*
@@ -324,27 +335,55 @@ void sha4( const unsigned char *input, int ilen,
     lrz_secure_wipe( &ctx, sizeof( sha4_context ) );
 }
 
-/* HMAC-SHA512 for a 64-byte message with both 128-byte key pads prehashed. */
-void sha4_hmac64( const sha4_context *inner, const sha4_context *outer,
-                  const unsigned char input[64], unsigned char output[64] )
+/*
+ * Run count PBKDF2-HMAC-SHA512 iterations: u = HMAC(u) and t ^= u, with
+ * both 128-byte key pads prehashed. Each HMAC hashes a 64-byte message
+ * after one 128-byte pad, so both of its blocks share the same padding
+ * words and u never needs converting to bytes until the end.
+ */
+void sha4_pbkdf2_iter( const sha4_context *inner, const sha4_context *outer,
+                       unsigned char u[64], unsigned char t[64],
+                       unsigned int count )
 {
-    sha4_context ctx;
-    unsigned char block[128] = { 0 };
+    unsigned int64 U[8], T[8], W[80], state[8];
+    unsigned int n;
     int i;
 
-    memcpy( block, input, 64 );
-    block[64] = 0x80;
-    block[126] = 6; /* (128 + 64) * 8 bits */
-    memcpy( ctx.state, inner->state, sizeof( ctx.state ) );
-    sha4_process( &ctx, block );
     for( i = 0; i < 8; i++ )
-        PUT_UINT64_BE( ctx.state[i], block, i * 8 );
+    {
+        GET_UINT64_BE( U[i], u, i << 3 );
+        GET_UINT64_BE( T[i], t, i << 3 );
+    }
+    W[8] = UL64(0x8000000000000000);
+    for( i = 9; i < 15; i++ )
+        W[i] = 0;
+    W[15] = ( 128 + 64 ) * 8;
 
-    memcpy( ctx.state, outer->state, sizeof( ctx.state ) );
-    sha4_process( &ctx, block );
+    for( n = 0; n < count; n++ )
+    {
+        memcpy( state, inner->state, sizeof( state ) );
+        memcpy( W, U, sizeof( U ) );
+        sha4_process_words( state, W );
+
+        memcpy( W, state, sizeof( state ) );
+        memcpy( state, outer->state, sizeof( state ) );
+        sha4_process_words( state, W );
+
+        for( i = 0; i < 8; i++ )
+        {
+            U[i] = state[i];
+            T[i] ^= state[i];
+        }
+    }
+
     for( i = 0; i < 8; i++ )
-        PUT_UINT64_BE( ctx.state[i], output, i * 8 );
+    {
+        PUT_UINT64_BE( U[i], u, i << 3 );
+        PUT_UINT64_BE( T[i], t, i << 3 );
+    }
 
-    lrz_secure_wipe( &ctx, sizeof( ctx ) );
-    lrz_secure_wipe( block, sizeof( block ) );
+    lrz_secure_wipe( U, sizeof( U ) );
+    lrz_secure_wipe( T, sizeof( T ) );
+    lrz_secure_wipe( W, sizeof( W ) );
+    lrz_secure_wipe( state, sizeof( state ) );
 }
