@@ -367,11 +367,16 @@ static void set_stdout(struct rzip_control *control)
 /* Recursively enter all directories, adding all regular files to the dirlist array */
 static void recurse_dirlist(char *indir, char **dirlist, size_t *entries)
 {
-	char fname[MAX_PATH_LEN];
 	struct stat istat;
 	struct dirent *dp;
+	char *fname;
 	DIR *dirp;
 
+	/* A tree can nest up to MAX_PATH_LEN / 2 deep, a frame per level,
+	 * so keep the path buffer off the stack */
+	fname = malloc(MAX_PATH_LEN);
+	if (unlikely(!fname))
+		failure("Unable to allocate path buffer\n");
 	dirp = opendir(indir);
 	if (unlikely(!dirp))
 		failure("Unable to open directory %s\n", indir);
@@ -381,8 +386,8 @@ static void recurse_dirlist(char *indir, char **dirlist, size_t *entries)
 
 		if (!strcmp(dp->d_name, ".") || !strcmp(dp->d_name, ".."))
 			continue;
-		len = snprintf(fname, sizeof(fname), "%s/%s", indir, dp->d_name);
-		if (unlikely(len < 0 || (size_t)len >= sizeof(fname)))
+		len = snprintf(fname, MAX_PATH_LEN, "%s/%s", indir, dp->d_name);
+		if (unlikely(len < 0 || len >= MAX_PATH_LEN))
 			failure("Path is too long: %s/%s\n", indir, dp->d_name);
 		/* lstat: following symlinks could loop forever or pull in
 		 * (and with -D delete) files outside the tree */
@@ -411,6 +416,7 @@ static void recurse_dirlist(char *indir, char **dirlist, size_t *entries)
 		++*entries;
 	}
 	closedir(dirp);
+	free(fname);
 }
 
 static const char *loptions = "bcCdDefghHiKlL:nN:o:O:p:PqQrS:tTuUm:vVw:z?";
