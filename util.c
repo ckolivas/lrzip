@@ -122,13 +122,13 @@ static void exit_cleanup(rzip_control *control)
 	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 
 	unlink_files(control);
-	if (!STDOUT && !TEST_ONLY && control->outfile && !KEEP_BROKEN)
+	if (!STDOUT && !TEST_ONLY && control->outfile_created && !KEEP_BROKEN)
 		unlink(control->outfile);
 }
 
 void fatal_exit(rzip_control *control)
 {
-	if (!STDOUT && !TEST_ONLY && control->outfile) {
+	if (!STDOUT && !TEST_ONLY && control->outfile_created) {
 		if (!KEEP_BROKEN)
 			print_verbose("Deleting broken file %s\n", control->outfile);
 		else

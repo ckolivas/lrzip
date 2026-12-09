@@ -986,17 +986,23 @@ retry_pass:
 
 static void release_hashes(rzip_control *control)
 {
-	lrz_secure_wipe(control->salt_pass, PASS_LEN);
-	lrz_secure_wipe(control->hash, HASH_LEN);
+	uchar *salt_pass = control->salt_pass, *hash = control->hash;
+
+	lrz_secure_wipe(salt_pass, PASS_LEN);
+	lrz_secure_wipe(hash, HASH_LEN);
 	lrz_secure_wipe(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
 	lrz_secure_wipe(control->aead_key_data, LRZ_AEAD_KEY_LEN);
 	lrz_secure_wipe(control->aead_salt, LRZ_AEAD_SALT_LEN);
 	munlock(control->aead_key_hdr, LRZ_AEAD_KEY_LEN);
 	munlock(control->aead_key_data, LRZ_AEAD_KEY_LEN);
-	munlock(control->salt_pass, PASS_LEN);
-	munlock(control->hash, HASH_LEN);
-	dealloc(control->salt_pass);
-	dealloc(control->hash);
+	/* The signal handler wipes through these, so let go of them before
+	 * the memory is freed */
+	control->salt_pass = NULL;
+	control->hash = NULL;
+	munlock(salt_pass, PASS_LEN);
+	munlock(hash, HASH_LEN);
+	dealloc(salt_pass);
+	dealloc(hash);
 }
 
 static void clear_rulist(rzip_control *control)
@@ -1106,12 +1112,10 @@ bool decompress_file(rzip_control *control)
 				fatal_return(("Failed to unlink an existing file: %s\n", control->outfile), false);
 			fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0600);
 		}
-		if (unlikely(fd_out == -1)) {
-			/* We must ensure we don't delete a file that already
-			 * exists just because we tried to create a new one */
-			control->flags |= FLAG_KEEP_BROKEN;
+		if (unlikely(fd_out == -1))
 			fatal_return(("Failed to create %s\n", control->outfile), false);
-		}
+		/* Only now is it ours to delete if decompression fails */
+		control->outfile_created = 1;
 		fd_hist = open(control->outfile, O_RDONLY);
 		if (unlikely(fd_hist == -1))
 			fatal_return(("Failed to open history file %s\n", control->outfile), false);
@@ -1230,6 +1234,7 @@ bool decompress_file(rzip_control *control)
 	if (ENCRYPT)
 		release_hashes(control);
 
+	control->outfile_created = 0;
 	dealloc(control->outfile);
 	return true;
 }
@@ -1697,12 +1702,10 @@ bool compress_file(rzip_control *control)
 				fatal_goto(("Failed to unlink an existing file: %s\n", control->outfile), error);
 			fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0600);
 		}
-		if (unlikely(fd_out == -1)) {
-			/* We must ensure we don't delete a file that already
-			 * exists just because we tried to create a new one */
-			control->flags |= FLAG_KEEP_BROKEN;
+		if (unlikely(fd_out == -1))
 			fatal_goto(("Failed to create %s\n", control->outfile), error);
-		}
+		/* Only now is it ours to delete if compression fails */
+		control->outfile_created = 1;
 		control->fd_out = fd_out;
 		if (!STDIN) {
 			if (unlikely(!preserve_perms(control, fd_in, fd_out)))
@@ -1765,6 +1768,7 @@ bool compress_file(rzip_control *control)
 			fatal_return(("Failed to unlink %s\n", control->infile), false);
 	}
 
+	control->outfile_created = 0;
 	dealloc(control->outfile);
 	return true;
 error:

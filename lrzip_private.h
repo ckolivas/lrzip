@@ -32,6 +32,7 @@
 #include <stdarg.h>
 #include <semaphore.h>
 #include <stdatomic.h>
+#include <signal.h>
 
 /* lrzip requires a 64-bit platform (large windows, no 32-bit path left). */
 #if defined(__SIZEOF_POINTER__) && (__SIZEOF_POINTER__ < 8)
@@ -534,6 +535,9 @@ struct rzip_control {
 	uchar *hash;
 	char *passphrase;
 	bool decrypt_requested; // -e given when decompressing or testing
+	/* outfile was created by us, so a failure may delete it. Read by the
+	 * signal handler. */
+	volatile sig_atomic_t outfile_created;
 
 	pthread_mutex_t control_lock;
 	unsigned char eof;
