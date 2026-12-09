@@ -12,8 +12,34 @@
 
 #include <stdint.h>
 #include <string.h>
-#if (defined(__PCLMUL__) || defined(__AES__)) && defined(__SSE2__)
+
+/*
+ * CLMUL GHASH and AES-NI counter blocks are constant time and far faster
+ * than the portable code. Builds with -mpclmul / -maes always use them;
+ * other x86 builds pick them at run time when the CPU supports them.
+ */
+#if defined(__PCLMUL__) && defined(__SSE2__)
 #include <wmmintrin.h>
+#define GCM_CLMUL
+#define GCM_CLMUL_TARGET
+#define gcm_clmul_usable()	1
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <wmmintrin.h>
+#define GCM_CLMUL
+#define GCM_CLMUL_TARGET	__attribute__((target("pclmul,sse2")))
+#define gcm_clmul_usable()	(__builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse2"))
+#endif
+
+#if defined(__AES__) && defined(__SSE2__)
+#include <wmmintrin.h>
+#define GCM_AES_NI
+#define GCM_AES_NI_TARGET
+#define gcm_aes_ni_usable()	1
+#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <wmmintrin.h>
+#define GCM_AES_NI
+#define GCM_AES_NI_TARGET	__attribute__((target("aes,sse2")))
+#define gcm_aes_ni_usable()	(__builtin_cpu_supports("aes") && __builtin_cpu_supports("sse2"))
 #endif
 
 static void xor_block(unsigned char *d, const unsigned char *a,
@@ -25,10 +51,23 @@ static void xor_block(unsigned char *d, const unsigned char *a,
 		d[i] = a[i] ^ b[i];
 }
 
-#if defined(__PCLMUL__) && defined(__SSE2__)
+/* Lengths block: bit lengths of AAD and CT as 64-bit BE each */
+static void gcm_lengths(unsigned char x[16], size_t aad_len, size_t ct_len)
+{
+	unsigned long long abits = (unsigned long long)aad_len * 8ULL;
+	unsigned long long cbits = (unsigned long long)ct_len * 8ULL;
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		x[7 - i] = (unsigned char)(abits >> (8 * i));
+		x[15 - i] = (unsigned char)(cbits >> (8 * i));
+	}
+}
+
+#ifdef GCM_CLMUL
 /* GCM numbers bits from the high bit of each byte; CLMUL numbers them
  * from the low bit. Reverse within bytes without alignment assumptions. */
-static __m128i gcm_reverse_bits(__m128i v)
+static GCM_CLMUL_TARGET __m128i gcm_reverse_bits(__m128i v)
 {
 	__m128i mask = _mm_set1_epi8(0x55);
 
@@ -43,7 +82,7 @@ static __m128i gcm_reverse_bits(__m128i v)
 }
 
 /* Form an unreduced 256-bit product in the hardware bit order. */
-static void gcm_product(__m128i a, __m128i b, __m128i *lo, __m128i *hi)
+static GCM_CLMUL_TARGET void gcm_product(__m128i a, __m128i b, __m128i *lo, __m128i *hi)
 {
 	__m128i low = _mm_clmulepi64_si128(a, b, 0x00);
 	__m128i high = _mm_clmulepi64_si128(a, b, 0x11);
@@ -54,7 +93,7 @@ static void gcm_product(__m128i a, __m128i b, __m128i *lo, __m128i *hi)
 	*hi = _mm_xor_si128(high, _mm_srli_si128(cross, 8));
 }
 
-static __m128i gcm_reduce(__m128i low, __m128i high)
+static GCM_CLMUL_TARGET __m128i gcm_reduce(__m128i low, __m128i high)
 {
 	uint64_t h0, h1, t0, t1, overflow;
 
@@ -73,14 +112,86 @@ static __m128i gcm_reduce(__m128i low, __m128i high)
 	return low;
 }
 
-static __m128i gcm_mult(__m128i a, __m128i b)
+static GCM_CLMUL_TARGET __m128i gcm_mult_clmul(__m128i a, __m128i b)
 {
 	__m128i low, high;
 
 	gcm_product(a, b, &low, &high);
 	return gcm_reduce(low, high);
 }
-#else
+
+/* Fold data, zero padded to whole blocks, into the accumulator y. The key
+ * and accumulator stay in polynomial bit order throughout the pass. */
+static GCM_CLMUL_TARGET __m128i ghash_clmul_update(__m128i h, __m128i y,
+						    const unsigned char *data, size_t len)
+{
+	unsigned char x[16];
+	size_t i = 0;
+
+	if (len >= 256) {
+		__m128i h2 = gcm_mult_clmul(h, h);
+		__m128i h3 = gcm_mult_clmul(h2, h);
+		__m128i h4 = gcm_mult_clmul(h2, h2);
+
+		/* Fold four blocks into one reduction. The independent products
+		 * also break the serial dependency between GHASH blocks. */
+		for (; i + 64 <= len; i += 64) {
+			__m128i x0, x1, x2, x3, low, high, lo, hi;
+
+			x0 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(data + i)));
+			x1 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(data + i + 16)));
+			x2 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(data + i + 32)));
+			x3 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(data + i + 48)));
+			gcm_product(_mm_xor_si128(y, x0), h4, &low, &high);
+			gcm_product(x1, h3, &lo, &hi);
+			low = _mm_xor_si128(low, lo);
+			high = _mm_xor_si128(high, hi);
+			gcm_product(x2, h2, &lo, &hi);
+			low = _mm_xor_si128(low, lo);
+			high = _mm_xor_si128(high, hi);
+			gcm_product(x3, h, &lo, &hi);
+			low = _mm_xor_si128(low, lo);
+			high = _mm_xor_si128(high, hi);
+			y = gcm_reduce(low, high);
+		}
+	}
+	for (; i + 16 <= len; i += 16) {
+		__m128i b = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(data + i)));
+
+		y = gcm_mult_clmul(_mm_xor_si128(y, b), h);
+	}
+	if (i < len) {
+		__m128i b;
+
+		memset(x, 0, 16);
+		memcpy(x, data + i, len - i);
+		b = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)x));
+		y = gcm_mult_clmul(_mm_xor_si128(y, b), h);
+		lrz_secure_wipe(x, sizeof(x));
+	}
+	return y;
+}
+
+static GCM_CLMUL_TARGET void ghash_clmul(const unsigned char H[16],
+					 const unsigned char *aad, size_t aad_len,
+					 const unsigned char *ct, size_t ct_len,
+					 unsigned char y[16])
+{
+	__m128i state[2];
+	unsigned char x[16];
+
+	state[0] = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)H));
+	state[1] = _mm_setzero_si128();
+	state[1] = ghash_clmul_update(state[0], state[1], aad, aad_len);
+	state[1] = ghash_clmul_update(state[0], state[1], ct, ct_len);
+	gcm_lengths(x, aad_len, ct_len);
+	state[1] = ghash_clmul_update(state[0], state[1], x, 16);
+	_mm_storeu_si128((__m128i *)y, gcm_reverse_bits(state[1]));
+	lrz_secure_wipe(state, sizeof(state));
+	lrz_secure_wipe(x, sizeof(x));
+}
+#endif
+
 /* GF(2^128) multiply x * y into r (big-endian bit string as in GCM). */
 static void gcm_mult(const unsigned char x[16], const unsigned char y[16],
 		     unsigned char r[16])
@@ -110,29 +221,25 @@ static void gcm_mult(const unsigned char x[16], const unsigned char y[16],
 		r[i + 8] = (unsigned char)(zl >> (56 - 8 * i));
 	}
 }
-#endif
 
-struct ghash_state {
-#if defined(__PCLMUL__) && defined(__SSE2__)
-	__m128i h, y;
-#else
-	const unsigned char *h;
-	unsigned char y[16];
-#endif
-};
-
-static inline void ghash_block(struct ghash_state *state, const unsigned char block[16])
+/* Fold data, zero padded to whole blocks, into the accumulator y. */
+static void ghash_update(const unsigned char H[16], unsigned char y[16],
+			 const unsigned char *data, size_t len)
 {
-#if defined(__PCLMUL__) && defined(__SSE2__)
-	__m128i x = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)block));
+	unsigned char x[16];
+	size_t i;
 
-	state->y = gcm_mult(_mm_xor_si128(state->y, x), state->h);
-#else
-	unsigned char tmp[16];
-
-	xor_block(tmp, state->y, block);
-	gcm_mult(tmp, state->h, state->y);
-#endif
+	for (i = 0; i + 16 <= len; i += 16) {
+		xor_block(x, y, data + i);
+		gcm_mult(x, H, y);
+	}
+	if (i < len) {
+		memset(x, 0, 16);
+		memcpy(x, data + i, len - i);
+		xor_block(x, y, x);
+		gcm_mult(x, H, y);
+	}
+	lrz_secure_wipe(x, sizeof(x));
 }
 
 static void ghash(const unsigned char H[16],
@@ -140,88 +247,19 @@ static void ghash(const unsigned char H[16],
 		  const unsigned char *ct, size_t ct_len,
 		  unsigned char y[16])
 {
-	struct ghash_state state;
 	unsigned char x[16];
-	size_t i;
 
-#if defined(__PCLMUL__) && defined(__SSE2__)
-	/* Keep the key and accumulator in polynomial bit order throughout
-	 * the pass, converting each input block once and the result once. */
-	state.h = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)H));
-	state.y = _mm_setzero_si128();
-#else
-	state.h = H;
-	memset(state.y, 0, 16);
-#endif
-
-	/* AAD */
-	for (i = 0; i + 16 <= aad_len; i += 16) {
-		ghash_block(&state, aad + i);
-	}
-	if (i < aad_len) {
-		memset(x, 0, 16);
-		memcpy(x, aad + i, aad_len - i);
-		ghash_block(&state, x);
-	}
-
-	/* Ciphertext */
-	i = 0;
-#if defined(__PCLMUL__) && defined(__SSE2__)
-	if (ct_len >= 256) {
-		__m128i h2 = gcm_mult(state.h, state.h);
-		__m128i h3 = gcm_mult(h2, state.h);
-		__m128i h4 = gcm_mult(h2, h2);
-
-		/* Fold four blocks into one reduction. The independent products
-		 * also break the serial dependency between GHASH blocks. */
-		for (; i + 64 <= ct_len; i += 64) {
-			__m128i x0, x1, x2, x3, low, high, lo, hi;
-
-			x0 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(ct + i)));
-			x1 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(ct + i + 16)));
-			x2 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(ct + i + 32)));
-			x3 = gcm_reverse_bits(_mm_loadu_si128((const __m128i *)(ct + i + 48)));
-			gcm_product(_mm_xor_si128(state.y, x0), h4, &low, &high);
-			gcm_product(x1, h3, &lo, &hi);
-			low = _mm_xor_si128(low, lo);
-			high = _mm_xor_si128(high, hi);
-			gcm_product(x2, h2, &lo, &hi);
-			low = _mm_xor_si128(low, lo);
-			high = _mm_xor_si128(high, hi);
-			gcm_product(x3, state.h, &lo, &hi);
-			low = _mm_xor_si128(low, lo);
-			high = _mm_xor_si128(high, hi);
-			state.y = gcm_reduce(low, high);
-		}
+#ifdef GCM_CLMUL
+	if (gcm_clmul_usable()) {
+		ghash_clmul(H, aad, aad_len, ct, ct_len, y);
+		return;
 	}
 #endif
-	for (; i + 16 <= ct_len; i += 16) {
-		ghash_block(&state, ct + i);
-	}
-	if (i < ct_len) {
-		memset(x, 0, 16);
-		memcpy(x, ct + i, ct_len - i);
-		ghash_block(&state, x);
-	}
-
-	/* Lengths block: bit lengths of AAD and CT as 64-bit BE each */
-	{
-		unsigned long long abits = (unsigned long long)aad_len * 8ULL;
-		unsigned long long cbits = (unsigned long long)ct_len * 8ULL;
-
-		memset(x, 0, 16);
-		for (i = 0; i < 8; i++) {
-			x[7 - i] = (unsigned char)(abits >> (8 * i));
-			x[15 - i] = (unsigned char)(cbits >> (8 * i));
-		}
-	}
-	ghash_block(&state, x);
-#if defined(__PCLMUL__) && defined(__SSE2__)
-	_mm_storeu_si128((__m128i *)y, gcm_reverse_bits(state.y));
-#else
-	memcpy(y, state.y, 16);
-#endif
-	lrz_secure_wipe(&state, sizeof(state));
+	memset(y, 0, 16);
+	ghash_update(H, y, aad, aad_len);
+	ghash_update(H, y, ct, ct_len);
+	gcm_lengths(x, aad_len, ct_len);
+	ghash_update(H, y, x, 16);
 	lrz_secure_wipe(x, sizeof(x));
 }
 
@@ -236,20 +274,20 @@ static void inc32(unsigned char counter[16])
 	}
 }
 
-static void gcm_ctr(aes_context *ctx, unsigned char counter[16],
-		    const unsigned char *in, size_t len, unsigned char *out)
+#ifdef GCM_AES_NI
+/* Encrypt whole 64 byte runs with four independent counters so the
+ * hardware overlaps AES round latency. Returns the bytes done. */
+static GCM_AES_NI_TARGET size_t gcm_ctr_ni(aes_context *ctx, unsigned char counter[16],
+					   const unsigned char *in, size_t len,
+					   unsigned char *out)
 {
-	unsigned char stream[16];
-	size_t i, n;
-
-#if defined(__AES__) && defined(__SSE2__)
 	__m128i prefix = _mm_and_si128(_mm_loadu_si128((const __m128i *)counter),
 				      _mm_set_epi32(0, -1, -1, -1));
 	uint32_t count = ((uint32_t)counter[12] << 24) | ((uint32_t)counter[13] << 16) |
 			 ((uint32_t)counter[14] << 8) | counter[15];
+	size_t done = 0;
 
-	/* Independent counters let the hardware overlap AES round latency. */
-	while (len >= 64) {
+	while (len - done >= 64) {
 		__m128i a, b, c, d, key;
 		int round;
 
@@ -274,22 +312,37 @@ static void gcm_ctr(aes_context *ctx, unsigned char counter[16],
 		b = _mm_aesenclast_si128(b, key);
 		c = _mm_aesenclast_si128(c, key);
 		d = _mm_aesenclast_si128(d, key);
-		a = _mm_xor_si128(a, _mm_loadu_si128((const __m128i *)in));
-		b = _mm_xor_si128(b, _mm_loadu_si128((const __m128i *)(in + 16)));
-		c = _mm_xor_si128(c, _mm_loadu_si128((const __m128i *)(in + 32)));
-		d = _mm_xor_si128(d, _mm_loadu_si128((const __m128i *)(in + 48)));
-		_mm_storeu_si128((__m128i *)out, a);
-		_mm_storeu_si128((__m128i *)(out + 16), b);
-		_mm_storeu_si128((__m128i *)(out + 32), c);
-		_mm_storeu_si128((__m128i *)(out + 48), d);
-		in += 64;
-		out += 64;
-		len -= 64;
+		a = _mm_xor_si128(a, _mm_loadu_si128((const __m128i *)(in + done)));
+		b = _mm_xor_si128(b, _mm_loadu_si128((const __m128i *)(in + done + 16)));
+		c = _mm_xor_si128(c, _mm_loadu_si128((const __m128i *)(in + done + 32)));
+		d = _mm_xor_si128(d, _mm_loadu_si128((const __m128i *)(in + done + 48)));
+		_mm_storeu_si128((__m128i *)(out + done), a);
+		_mm_storeu_si128((__m128i *)(out + done + 16), b);
+		_mm_storeu_si128((__m128i *)(out + done + 32), c);
+		_mm_storeu_si128((__m128i *)(out + done + 48), d);
+		done += 64;
 	}
 	counter[12] = (unsigned char)(count >> 24);
 	counter[13] = (unsigned char)(count >> 16);
 	counter[14] = (unsigned char)(count >> 8);
 	counter[15] = (unsigned char)count;
+	return done;
+}
+#endif
+
+static void gcm_ctr(aes_context *ctx, unsigned char counter[16],
+		    const unsigned char *in, size_t len, unsigned char *out)
+{
+	unsigned char stream[16];
+	size_t i, n;
+
+#ifdef GCM_AES_NI
+	if (gcm_aes_ni_usable()) {
+		n = gcm_ctr_ni(ctx, counter, in, len, out);
+		in += n;
+		out += n;
+		len -= n;
+	}
 #endif
 	while (len > 0) {
 		inc32(counter);
