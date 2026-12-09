@@ -292,11 +292,15 @@ md5_process_bytes (const void *buffer, size_t len, struct md5_ctx *ctx)
 
 /* These are the four functions used in the four steps of the MD5 algorithm
    and defined in the RFC 1321.  The first function is a little bit optimized
-   (as found in Colin Plumbs public domain implementation).  */
+   (as found in Colin Plumbs public domain implementation).  Each step
+   depends on B from the step before, so every function keeps the work on
+   B to a minimum: the two halves of G share no bits, so their OR can be a
+   sum whose B half is added last, and H combines C and D first.  */
 /* #define FF(b, c, d) ((b & c) | (~b & d)) */
 #define FF(b, c, d) (d ^ (b & (c ^ d)))
-#define FG(b, c, d) FF (d, b, c)
-#define FH(b, c, d) (b ^ c ^ d)
+/* #define FG(b, c, d) ((b & d) | (c & ~d)) */
+#define FG(b, c, d) ((c & ~d) + (b & d))
+#define FH(b, c, d) (b ^ (c ^ d))
 #define FI(b, c, d) (c ^ (b | ~d))
 
 /* Process LEN bytes of BUFFER, accumulating context into CTX.
@@ -341,7 +345,8 @@ md5_process_block (const void *buffer, size_t len, struct md5_ctx *ctx)
 #define OP(a, b, c, d, s, T)                                            \
       do                                                                \
         {                                                               \
-          a += FF (b, c, d) + (*cwp++ = htole32 (*words)) + T;             \
+          a += (*cwp++ = htole32 (*words)) + T;                         \
+          a += FF (b, c, d);                                            \
           ++words;                                                      \
           CYCLIC (a, s);                                                \
           a += b;                                                       \
@@ -387,7 +392,8 @@ md5_process_block (const void *buffer, size_t len, struct md5_ctx *ctx)
 #define OP(f, a, b, c, d, k, s, T)                                      \
       do                                                                \
         {                                                               \
-          a += f (b, c, d) + correct_words[k] + T;                      \
+          a += correct_words[k] + T;                                    \
+          a += f (b, c, d);                                             \
           CYCLIC (a, s);                                                \
           a += b;                                                       \
         }                                                               \
