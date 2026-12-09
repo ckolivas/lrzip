@@ -457,17 +457,6 @@ static void stdin_perms(rzip_control *control, int fd_out)
 		print_verbose("Warning, unable to set permissions on %s\n", control->outfile);
 }
 
-/* Reopening a file by name could pick up a different file if the name was
- * replaced in between; make sure both descriptors are the same file. */
-static bool same_file(int fd1, int fd2)
-{
-	struct stat st1, st2;
-
-	if (fstat(fd1, &st1) || fstat(fd2, &st2))
-		return false;
-	return st1.st_dev == st2.st_dev && st1.st_ino == st2.st_ino;
-}
-
 /* Set the times on the still open fd_out rather than by name */
 static bool preserve_times(rzip_control *control, int fd_in, int fd_out)
 {
@@ -1114,21 +1103,21 @@ bool decompress_file(rzip_control *control)
 	control->fd_in = fd_in;
 
 	if (!(TEST_ONLY | STDOUT)) {
-		fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0600);
 		if (FORCE_REPLACE && (-1 == fd_out) && (EEXIST == errno)) {
 			if (unlikely(unlink(control->outfile)))
 				fatal_return(("Failed to unlink an existing file: %s\n", control->outfile), false);
-			fd_out = open(control->outfile, O_WRONLY | O_CREAT | O_EXCL, 0600);
+			fd_out = open(control->outfile, O_RDWR | O_CREAT | O_EXCL, 0600);
 		}
 		if (unlikely(fd_out == -1))
 			fatal_return(("Failed to create %s\n", control->outfile), false);
 		/* Only now is it ours to delete if decompression fails */
 		control->outfile_created = 1;
-		fd_hist = open(control->outfile, O_RDONLY);
+		/* History is read back with pread() only, so it can share
+		 * the file rather than reopen a name that may be replaced. */
+		fd_hist = dup(fd_out);
 		if (unlikely(fd_hist == -1))
 			fatal_return(("Failed to open history file %s\n", control->outfile), false);
-		if (unlikely(!same_file(fd_out, fd_hist)))
-			fatal_return(("History file %s was replaced\n", control->outfile), false);
 
 		/* Can't copy permissions from STDIN */
 		if (!STDIN) {
@@ -1141,11 +1130,9 @@ bool decompress_file(rzip_control *control)
 		if (fd_out == -1) {
 			fd_hist = -1;
 		} else {
-			fd_hist = open(control->outfile, O_RDONLY);
+			fd_hist = dup(fd_out);
 			if (unlikely(fd_hist == -1))
 				fatal_return(("Failed to open history file %s\n", control->outfile), false);
-			if (unlikely(!same_file(fd_out, fd_hist)))
-				fatal_return(("Temporary file %s was replaced\n", control->outfile), false);
 			/* Unlink temporary file as soon as possible */
 			if (unlikely(unlink(control->outfile)))
 				fatal_return(("Failed to unlink tmpfile: %s\n", control->outfile), false);
