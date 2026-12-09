@@ -2558,15 +2558,18 @@ static void add_to_rulist(rzip_control *control, struct stream_info *sinfo)
 /* A stream the decoder never needed, such as stream 1 of an empty chunk,
  * still has its final block on disk. Consume it after a successful chunk
  * so the end of the chunk, and with it the next chunk or md5 trailer, is
- * located exactly. */
+ * located exactly. Reaching eos may have prefetched several blocks, so
+ * also join every thread still decompressing one, failing if any did. */
 int drain_stream_in(rzip_control *control, void *ss)
 {
 	struct stream_info *sinfo = ss;
 	int i;
 
 	for (i = 0; i < sinfo->num_streams; i++) {
-		while (!sinfo->s[i].eos) {
-			if (unlikely(fill_buffer(control, sinfo, &sinfo->s[i], i) < 0))
+		struct stream *s = &sinfo->s[i];
+
+		while (!s->eos || sinfo->ucthreads[s->unext_thread].busy) {
+			if (unlikely(fill_buffer(control, sinfo, s, i) < 0))
 				return -1;
 		}
 	}

@@ -710,7 +710,7 @@ static i64 runzip_chunk(rzip_control *control, int fd_in, i64 expected_size, i64
 
 	if (unlikely(drain_stream_in(control, ss))) {
 		close_stream_in(control, ss);
-		return -1;
+		failure_return(("Failed to drain_stream_in in runzip_chunk\n"), -1);
 	}
 	if (unlikely(close_stream_in(control, ss)))
 		fatal("Failed to close stream!\n");
