@@ -881,6 +881,14 @@ static int get_pass(rzip_control *control, char *s, FILE *in)
 	return len;
 }
 
+/* Prompts share one read/write stream with the password input, which
+ * must be flushed between writing and reading */
+static void tty_prompt(FILE *tty, const char *msg)
+{
+	fputs(msg, tty);
+	fflush(tty);
+}
+
 static bool get_hash(rzip_control *control, int make_hash)
 {
 	char *passphrase, *testphrase;
@@ -941,19 +949,19 @@ static bool get_hash(rzip_control *control, int make_hash)
 		}
 retry_pass:
 		if (prompt)
-			fprintf(tty, "Enter passphrase: ");
+			tty_prompt(tty, "Enter passphrase: ");
 		control->salt_pass_len = get_pass(control, passphrase, tty) + SALT_LEN;
 		if (prompt)
-			fprintf(tty, "\n");
+			tty_prompt(tty, "\n");
 		if (make_hash) {
 			if (prompt)
-				fprintf(tty, "Re-enter passphrase: ");
+				tty_prompt(tty, "Re-enter passphrase: ");
 			get_pass(control, testphrase, tty);
 			if (prompt)
-				fprintf(tty, "\n");
+				tty_prompt(tty, "\n");
 			if (strcmp(passphrase, testphrase)) {
 				if (prompt)
-					fprintf(tty, "Passwords do not match. Try again.\n");
+					tty_prompt(tty, "Passwords do not match. Try again.\n");
 				goto retry_pass;
 			}
 		}
