@@ -167,6 +167,12 @@ what kind of data lrzip is good with.
 
 > A: `./configure --enable-static-bin`
 
+> Q: ZPAQ fails on a system that forbids run-time code generation (SELinux
+> deny_execmem, PaX MPROTECT). What can I do?
+
+> A: `./configure --disable-zpaq-jit` interprets ZPAQ models instead of
+> compiling them to x86 code. It is slower, and archives are unchanged.
+
 > Q: I want the absolute maximum compression I can possibly get, what do I do?
 
 > A: Try the command line options "-Uzp 1 -L 9". This uses all available ram and

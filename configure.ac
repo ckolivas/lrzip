@@ -44,10 +44,20 @@ AC_SUBST(VMAJ)
 AC_CANONICAL_BUILD
 AC_CANONICAL_HOST
 
-# Disable JIT on unsupported architectures
+# Disable JIT on unsupported architectures, or on request where generating
+# executable code at run time is forbidden (SELinux deny_execmem, PaX MPROTECT)
+zpaq_jit=yes
+AC_ARG_ENABLE([zpaq-jit],
+	[AS_HELP_STRING([--disable-zpaq-jit],[Interpret zpaq models rather than compile them to x86 code (slower) @<:@default=yes on x86@:>@])],
+	[zpaq_jit=$enableval]
+	)
 case "${host_cpu}" in
   i686|amd64|x86_64)
-    # JIT supported on x86/x86_64 - do nothing
+    # JIT supported on x86/x86_64
+    if test x"$zpaq_jit" = x"no"; then
+      CPPFLAGS="${CPPFLAGS} -DNOJIT"
+      AC_MSG_NOTICE([Disabling JIT as requested])
+    fi
     ;;
   *)
     CPPFLAGS="${CPPFLAGS} -DNOJIT"
