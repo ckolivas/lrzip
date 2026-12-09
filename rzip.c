@@ -574,14 +574,31 @@ again:
 	goto again;
 }
 
+/* The tag is a cyclic polynomial (buzhash) of the window: each byte's
+ * value is rotated by its distance from the end of the window. Unlike a
+ * plain xor of the bytes, repeated bytes don't cancel and reordered
+ * windows don't collide. */
+static inline tag rotl_tag(tag t)
+{
+	return (t << 1) | (t >> 31);
+}
+
+static inline tag add_tag(struct rzip_state *st, tag t, uchar in)
+{
+	return rotl_tag(t) ^ st->hash_index[in];
+}
+
+/* Roll the window forward one byte: out leaves, in arrives. */
+static inline tag roll_tag(struct rzip_state *st, tag t, uchar out, uchar in)
+{
+	return rotl_tag(t) ^ st->hash_index_out[out] ^ st->hash_index[in];
+}
+
 static inline void single_next_tag(rzip_control *control, struct rzip_state *st, i64 p, tag *t)
 {
-	uchar u;
+	const uchar *buf = control->sb.buf_low;
 
-	u = control->sb.buf_low[p - 1];
-	*t ^= st->hash_index[u];
-	u = control->sb.buf_low[p + MINIMUM_MATCH - 1];
-	*t ^= st->hash_index[u];
+	*t = roll_tag(st, *t, buf[p - 1], buf[p + MINIMUM_MATCH - 1]);
 }
 
 static inline void sliding_next_tag(rzip_control *control, struct rzip_state *st, i64 p, tag *t)
@@ -589,15 +606,16 @@ static inline void sliding_next_tag(rzip_control *control, struct rzip_state *st
 	struct sliding_buffer *sb = &control->sb;
 	i64 p1 = p - 1;
 	i64 p2 = p + MINIMUM_MATCH - 1;
+	uchar out;
 
 	/* Common case: both tag bytes sit in the low map — no high remap. */
 	if (sliding_in_low(sb, p1, 1) && sliding_in_low(sb, p2, 1)) {
-		*t ^= st->hash_index[sb->buf_low[p1 - sb->offset_low]];
-		*t ^= st->hash_index[sb->buf_low[p2 - sb->offset_low]];
+		*t = roll_tag(st, *t, sb->buf_low[p1 - sb->offset_low],
+			      sb->buf_low[p2 - sb->offset_low]);
 		return;
 	}
-	*t ^= st->hash_index[*sliding_get_sb(control, p1)];
-	*t ^= st->hash_index[*sliding_get_sb(control, p2)];
+	out = *sliding_get_sb(control, p1);
+	*t = roll_tag(st, *t, out, *sliding_get_sb(control, p2));
 }
 
 static inline tag single_full_tag(rzip_control *control, struct rzip_state *st, i64 p)
@@ -606,7 +624,7 @@ static inline tag single_full_tag(rzip_control *control, struct rzip_state *st, 
 	int i;
 
 	for (i = 0; i < MINIMUM_MATCH; i++)
-		ret ^= st->hash_index[control->sb.buf_low[p + i]];
+		ret = add_tag(st, ret, control->sb.buf_low[p + i]);
 	return ret;
 }
 
@@ -622,7 +640,7 @@ static inline tag sliding_full_tag(rzip_control *control, struct rzip_state *st,
 	if (sliding_in_low(sb, p, MINIMUM_MATCH)) {
 		s = sb->buf_low + (p - sb->offset_low);
 		for (i = 0; i < MINIMUM_MATCH; i++)
-			ret ^= st->hash_index[s[i]];
+			ret = add_tag(st, ret, s[i]);
 		return ret;
 	}
 
@@ -630,7 +648,7 @@ static inline tag sliding_full_tag(rzip_control *control, struct rzip_state *st,
 	s = sliding_map_fwd(control, p, &contig);
 	if (contig >= MINIMUM_MATCH) {
 		for (i = 0; i < MINIMUM_MATCH; i++)
-			ret ^= st->hash_index[s[i]];
+			ret = add_tag(st, ret, s[i]);
 		return ret;
 	}
 
@@ -642,7 +660,7 @@ static inline tag sliding_full_tag(rzip_control *control, struct rzip_state *st,
 		if (n > MINIMUM_MATCH - i)
 			n = MINIMUM_MATCH - i;
 		while (n--) {
-			ret ^= st->hash_index[s[0]];
+			ret = add_tag(st, ret, s[0]);
 			s++;
 			i++;
 		}
@@ -1107,15 +1125,13 @@ static inline void hash_search(rzip_control *control, struct rzip_state *st,
 				/* Both rolling-tag bytes must remain in the low map. */
 				limit = MIN(limit, sb->offset_low + sb->size_low - MINIMUM_MATCH);
 				while (p < limit && (t & mask) != mask) {
-					t ^= st->hash_index[buf[q]];
-					t ^= st->hash_index[buf[q + MINIMUM_MATCH]];
+					t = roll_tag(st, t, buf[q], buf[q + MINIMUM_MATCH]);
 					q++;
 					p++;
 				}
 			} else {
 				while (p < limit && (t & mask) != mask) {
-					t ^= st->hash_index[buf[p]];
-					t ^= st->hash_index[buf[p + MINIMUM_MATCH]];
+					t = roll_tag(st, t, buf[p], buf[p + MINIMUM_MATCH]);
 					p++;
 				}
 			}
@@ -1188,10 +1204,16 @@ static inline void hash_search(rzip_control *control, struct rzip_state *st,
 
 static inline void init_hash_indexes(struct rzip_state *st)
 {
-	int i;
+	int i, j;
 
-	for (i = 0; i < 256; i++)
+	for (i = 0; i < 256; i++) {
 		st->hash_index[i] = (tag)(((unsigned)random() << 16) ^ (unsigned)random());
+		/* A byte leaving the window has been rotated MINIMUM_MATCH
+		 * times since it arrived. */
+		st->hash_index_out[i] = st->hash_index[i];
+		for (j = 0; j < MINIMUM_MATCH; j++)
+			st->hash_index_out[i] = rotl_tag(st->hash_index_out[i]);
+	}
 }
 
 #if !defined(__linux)

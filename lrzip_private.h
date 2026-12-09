@@ -437,6 +437,7 @@ struct rzip_state {
 	struct node *head;
 	struct level *level;
 	tag hash_index[256];
+	tag hash_index_out[256];	/* hash_index rotated by MINIMUM_MATCH */
 	void *hash_table;	/* hash_entry or hash_entry_wide */
 	char hash_bits;
 	char hash_wide;		/* non-zero: hash_entry_wide slots */
