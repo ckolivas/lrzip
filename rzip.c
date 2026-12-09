@@ -424,9 +424,12 @@ static inline bool empty_hash_n(uint32_t t, i64 offset)
 	return !(offset | t);
 }
 
-static i64 primary_hash(struct rzip_state *st, tag t)
+static inline i64 primary_hash(struct rzip_state *st, tag t)
 {
-	return t & ((1U << st->hash_bits) - 1);
+	/* The low bits of every retained tag are fixed to one by
+	 * minimum_tag_mask, so take the bucket from the top of a
+	 * multiplicative hash which mixes in all the bits. */
+	return (uint32_t)(t * UINT32_C(2654435761)) >> (32 - st->hash_bits);
 }
 
 static inline tag increase_mask(tag tag_mask)
