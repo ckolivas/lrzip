@@ -383,6 +383,11 @@ static void runzip_md5_update(rzip_control *control, const uchar *data, i64 n)
 		runzip_md5_publish(control);
 }
 
+/* With -c and a stored MD5, the written file is hashed once complete and
+ * checked against the stored value, so the output is not also hashed as
+ * it is produced. */
+#define STREAM_MD5	(!NO_MD5 && !(CHECK_FILE && HAS_MD5))
+
 static inline void match_cksum(rzip_control *control, uint32 *cksum,
 			       const uchar *buf, i64 n)
 {
@@ -393,7 +398,7 @@ static inline void match_cksum(rzip_control *control, uint32 *cksum,
 		return;
 	if (!HAS_MD5)
 		*cksum = CrcUpdate(*cksum, buf, n);
-	if (!NO_MD5)
+	if (STREAM_MD5)
 		runzip_md5_update(control, buf, n);
 }
 
@@ -574,7 +579,7 @@ static bool unfilter_chunk(rzip_control *control, i64 start, i64 len, uint32 *ck
 		lrz_filter_stream_conv(&fs, p, len, true);
 		if (!HAS_MD5)
 			*cksum = CrcUpdate(*cksum, p, len);
-		if (!NO_MD5)
+		if (STREAM_MD5)
 			runzip_md5_update(control, p, len);
 		return true;
 	}
@@ -604,7 +609,7 @@ static bool unfilter_chunk(rzip_control *control, i64 start, i64 len, uint32 *ck
 		}
 		if (!HAS_MD5)
 			*cksum = CrcUpdate(*cksum, buf, done);
-		if (!NO_MD5)
+		if (STREAM_MD5)
 			runzip_md5_update(control, buf, done);
 		carry = total - done;
 		if (carry)
@@ -797,6 +802,23 @@ static i64 runzip_chunk(rzip_control *control, int fd_in, i64 expected_size, i64
 	return total;
 }
 
+/* Hash the output file as written, for -c */
+static bool md5_written_file(rzip_control *control, int fd_hist, uchar *md5)
+{
+	FILE *md5_fstream;
+
+	if (TMP_OUTBUF)
+		close_tmpoutbuf(control);
+	if (unlikely(seekto_fdhist(control, 0) == -1))
+		fatal_return(("Failed to seekto_fdhist in runzip_fd\n"), false);
+	if (unlikely((md5_fstream = fdopen(fd_hist, "r")) == NULL))
+		fatal_return(("Failed to fdopen fd_hist in runzip_fd\n"), false);
+	if (unlikely(md5_stream(md5_fstream, md5)))
+		fatal_return(("Failed to md5_stream in runzip_fd\n"), false);
+	/* We don't close the file here as it's closed in main */
+	return true;
+}
+
 /* Decompress an open file. Call fatal_return(() on error
    return the number of bytes that have been retrieved
  */
@@ -808,7 +830,7 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 	double tdiff;
 	int md5_live = 0;
 
-	if (!NO_MD5) {
+	if (STREAM_MD5) {
 		md5_init_ctx (&control->ctx);
 		runzip_md5_start(control);
 		md5_live = 1;
@@ -899,10 +921,12 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 	if (!NO_MD5) {
 		int i,j;
 
-		/* Flush final batch and join worker before finishing the digest. */
-		runzip_md5_stop(control);
-		md5_live = 0;
-		md5_finish_ctx (&control->ctx, control->md5_resblock);
+		if (md5_live) {
+			/* Flush final batch and join worker before finishing the digest. */
+			runzip_md5_stop(control);
+			md5_live = 0;
+			md5_finish_ctx (&control->ctx, control->md5_resblock);
+		}
 		if (HAS_MD5) {
 			i64 cur = seekcur_fdin(control);
 			i64 fdinend = seekto_fdinend(control);
@@ -943,6 +967,8 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 					if (unlikely(!lrz_decrypt(control, md5_stored, MD5_DIGEST_SIZE, control->salt_pass)))
 						return -1;
 			}
+			if (!STREAM_MD5 && unlikely(!md5_written_file(control, fd_hist, control->md5_resblock)))
+				return -1;
 			for (i = 0; i < MD5_DIGEST_SIZE; i++)
 				if (md5_stored[i] != control->md5_resblock[i]) {
 					/* Do not show what an encrypted trailer
@@ -968,29 +994,25 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 		}
 
 		if (CHECK_FILE) {
-			FILE *md5_fstream;
 			int i, j;
 
-			if (TMP_OUTBUF)
-				close_tmpoutbuf(control);
-			memcpy(md5_stored, control->md5_resblock, MD5_DIGEST_SIZE);
-			if (unlikely(seekto_fdhist(control, 0) == -1))
-				fatal_return(("Failed to seekto_fdhist in runzip_fd\n"), -1);
-			if (unlikely((md5_fstream = fdopen(fd_hist, "r")) == NULL))
-				fatal_return(("Failed to fdopen fd_hist in runzip_fd\n"), -1);
-			if (unlikely(md5_stream(md5_fstream, control->md5_resblock)))
-				fatal_return(("Failed to md5_stream in runzip_fd\n"), -1);
-			/* We don't close the file here as it's closed in main */
-			for (i = 0; i < MD5_DIGEST_SIZE; i++)
-				if (md5_stored[i] != control->md5_resblock[i]) {
-					print_output("MD5 CHECK FAILED.\nStored:");
-					for (j = 0; j < MD5_DIGEST_SIZE; j++)
-						print_output("%02x", md5_stored[j] & 0xFF);
-					print_output("\nOutput file:");
-					for (j = 0; j < MD5_DIGEST_SIZE; j++)
-						print_output("%02x", control->md5_resblock[j] & 0xFF);
-					failure_return(("\n"), -1);
-				}
+			/* Without a stored MD5, check the written file against
+			 * the output as it was hashed during decompression. */
+			if (STREAM_MD5) {
+				memcpy(md5_stored, control->md5_resblock, MD5_DIGEST_SIZE);
+				if (unlikely(!md5_written_file(control, fd_hist, control->md5_resblock)))
+					return -1;
+				for (i = 0; i < MD5_DIGEST_SIZE; i++)
+					if (md5_stored[i] != control->md5_resblock[i]) {
+						print_output("MD5 CHECK FAILED.\nStored:");
+						for (j = 0; j < MD5_DIGEST_SIZE; j++)
+							print_output("%02x", md5_stored[j] & 0xFF);
+						print_output("\nOutput file:");
+						for (j = 0; j < MD5_DIGEST_SIZE; j++)
+							print_output("%02x", control->md5_resblock[j] & 0xFF);
+						failure_return(("\n"), -1);
+					}
+			}
 			print_output("MD5 integrity of written file matches archive\n");
 			if (!HAS_MD5)
 				print_output("Note this lrzip archive did not have a stored md5 value.\n"
