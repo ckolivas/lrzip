@@ -172,7 +172,10 @@ int lrz_stream_filter_pick(rzip_control *control, uchar *buf, i64 len)
 
 #define CHUNK_SAMPLE_REGIONS 4
 #define CHUNK_SAMPLE_SIZE (16 * 1024 * 1024)
-#define DUP_TAB_BITS 23
+/* About 1M anchors are sampled from 64MB, so 2M slots of 32 bit
+ * fingerprints (8MB) stay cache resident; slot index plus fingerprint
+ * identify a window by 53 bits of its hash. */
+#define DUP_TAB_BITS 21
 
 /* Content defined anchors: a gear hash selects ~1 in 64 positions from the
  * content itself, so identical data at ANY pair of offsets yields the same
@@ -199,7 +202,25 @@ static void gear_init(void)
 	}
 }
 
-static void dup_count_feed(uint64_t *tab, const uchar *buf, i64 len, i64 *dups)
+/* Hash a 32 byte window as four independent 64 bit words. */
+static inline uint64_t hash_window(const uchar *p)
+{
+	uint64_t a, b, c, d;
+
+	memcpy(&a, p, 8);
+	memcpy(&b, p + 8, 8);
+	memcpy(&c, p + 16, 8);
+	memcpy(&d, p + 24, 8);
+	a = (a ^ (a >> 33)) * 0xFF51AFD7ED558CCDULL;
+	b = (b ^ (b >> 33)) * 0xC4CEB9FE1A85EC53ULL;
+	c = (c ^ (c >> 33)) * 0x9E3779B97F4A7C15ULL;
+	d = (d ^ (d >> 33)) * 0xBF58476D1CE4E5B9ULL;
+	a = (a ^ b) + (c ^ d);
+	a = (a ^ (a >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	return a ^ (a >> 27);
+}
+
+static void dup_count_feed(uint32_t *tab, const uchar *buf, i64 len, i64 *dups)
 {
 	uint64_t g = 0;
 	i64 i;
@@ -210,17 +231,15 @@ static void dup_count_feed(uint64_t *tab, const uchar *buf, i64 len, i64 *dups)
 		if (g & 0x3F)
 			continue;
 		{
-			uint64_t h = 1469598103934665603ULL;
-			int j;
+			uint64_t h = hash_window(buf + i);
+			uint32_t slot = (uint32_t)(h >> (64 - DUP_TAB_BITS));
+			/* Zero marks an empty slot */
+			uint32_t print = (uint32_t)h | 1;
 
-			for (j = 0; j < 32; j++) {
-				h ^= buf[i + j];
-				h *= 1099511628211ULL;
-			}
-			if (tab[(h >> 40) & ((1u << DUP_TAB_BITS) - 1)] == h)
+			if (tab[slot] == print)
 				(*dups)++;
 			else
-				tab[(h >> 40) & ((1u << DUP_TAB_BITS) - 1)] = h;
+				tab[slot] = print;
 		}
 	}
 }
@@ -244,7 +263,7 @@ int lrz_chunk_filter_pick(rzip_control *control, uchar *buf, i64 len)
 {
 	i64 region, spacing, ofs[CHUNK_SAMPLE_REGIONS];
 	i64 dup_plain = 0, dup_conv = 0;
-	uint64_t *tab;
+	uint32_t *tab;
 	uchar *copy, *out;
 	int i, ret = LRZ_FILTER_NONE, bl_permille = 0;
 
