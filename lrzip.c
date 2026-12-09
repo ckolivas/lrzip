@@ -311,6 +311,9 @@ static bool get_magic(rzip_control *control, char *magic)
 	memcpy(&control->minor_version, &magic[5], 1);
 
 	print_verbose("Detected lrzip version %d.%d file.\n", control->major_version, control->minor_version);
+	/* Every layout parsed here or in the streams is a 0.x one */
+	if (unlikely(control->major_version != 0))
+		failure_return(("Unsupported lrzip major version %d\n", control->major_version), false);
 	if (control->major_version > LRZIP_MAJOR_VERSION ||
 	    (control->major_version == LRZIP_MAJOR_VERSION && control->minor_version > LRZIP_MINOR_VERSION))
 		print_output("Attempting to work with file produced by newer lrzip version %d.%d file.\n", control->major_version, control->minor_version);
@@ -1336,9 +1339,6 @@ bool get_fileinfo(rzip_control *control)
 	/* Get decompressed size */
 	if (unlikely(!read_magic(control, fd_in, &expected_size)))
 		goto error;
-	/* Every layout parsed below is a 0.x one */
-	if (unlikely(control->major_version != 0))
-		failure_goto(("Unsupported lrzip major version %d\n", control->major_version), error);
 
 	if (ENCRYPT) {
 		print_output("Encrypted lrzip archive. No further information available\n");
