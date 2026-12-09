@@ -722,10 +722,10 @@ ssize_t put_fdout(rzip_control *control, void *offset_buf, ssize_t ret)
 		/* The data won't fit in a temporary output buffer so we have
 		 * to fall back to temporary files. */
 		print_verbose("Unable to %scompress entirely in ram, will use physical files\n",
-			      DECOMPRESS ? "de" : "");
+			      DECOMPRESS || TEST_ONLY ? "de" : "");
 		if (unlikely(control->fd_out == -1)) {
 			failure("Was unable to %scompress entirely in ram and no temporary file creation was possible\n",
-				DECOMPRESS ? "de" : "");
+				DECOMPRESS || TEST_ONLY ? "de" : "");
 		}
 		/* Copy tmp_outbuf to tmpoutfile before deallocation */
 		if (unlikely(!write_fdout(control, control->tmp_outbuf, control->out_len))) {

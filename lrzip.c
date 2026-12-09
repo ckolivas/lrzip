@@ -1152,9 +1152,10 @@ bool decompress_file(rzip_control *control)
 	}
 
 	/* File output can use the same in-memory history as stdout, then
-	 * write a whole reconstructed chunk at once. Keep direct writes
-	 * when partial output must survive a failure. */
-	if (STDOUT || (!TEST_ONLY && !KEEP_BROKEN)) {
+	 * write a whole reconstructed chunk at once, and testing need not
+	 * write at all. Keep direct writes when partial output must survive
+	 * a failure. */
+	if (STDOUT || TEST_ONLY || !KEEP_BROKEN) {
 		if (unlikely(!open_tmpoutbuf(control, expected_size)))
 			return false;
 	}

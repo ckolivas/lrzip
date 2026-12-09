@@ -1,5 +1,5 @@
 #!/bin/sh
-# File reconstruction must preserve overflow, -c and --keep-broken behavior.
+# File reconstruction must preserve overflow, -c, -t and --keep-broken behavior.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -13,6 +13,8 @@ yes abc 2>/dev/null | head -c 67108864 > "$WORK/input"
 "$LRZIP" -Q -n -L 7 -o "$WORK/archive.lrz" "$WORK/input"
 "$LRZIP" -Q -d -m 1 -c -o "$WORK/output" "$WORK/archive.lrz"
 cmp "$WORK/input" "$WORK/output"
+# Testing reconstructs in the same buffer and spills to a temporary file.
+"$LRZIP" -Q -t -m 1 "$WORK/archive.lrz"
 
 # A digest error must still leave partial output when -K requests it.
 cp "$WORK/archive.lrz" "$WORK/bad.lrz"
@@ -25,4 +27,8 @@ if "$LRZIP" -Q -f -d -K -o "$WORK/output" "$WORK/bad.lrz" > /dev/null 2>&1; then
 	exit 1
 fi
 cmp "$WORK/input" "$WORK/output"
+if "$LRZIP" -Q -t "$WORK/bad.lrz" > /dev/null 2>&1; then
+	echo "Corrupt archive unexpectedly passed testing" >&2
+	exit 1
+fi
 echo "File reconstruction overflow and keep-broken tests passed"
