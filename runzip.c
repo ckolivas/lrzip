@@ -210,98 +210,177 @@ static uchar *runzip_get_buf(rzip_control *control, i64 len)
 	return nbuf;
 }
 
-/* ---- Batched MD5 worker (same semaphore protocol as compress) ---- */
-#define RUNZIP_MD5_CHUNK (1024 * 1024)
+/* ---- MD5 worker ----
+ * Decompression produces output in bursts, mostly faster than one thread
+ * can hash it, with stalls between blocks. The worker hashes everything
+ * handed to it while the producer runs ahead, so it keeps going through
+ * those stalls. Output reconstructed in tmp_outbuf is hashed where it lies,
+ * so a whole chunk can queue without copies; output written straight to a
+ * file is copied to a ring first. Positions count bytes from the start of
+ * the output: queued by the producer, ready once handed over and done once
+ * hashed. */
+#define RUNZIP_MD5_BATCH (1024 * 1024)
+#define RUNZIP_MD5_RING (16 * 1024 * 1024)
 
 static void *runzip_md5_worker(void *data)
 {
 	rzip_control *control = (rzip_control *)data;
+	struct checksum *ck = &control->checksum;
 
+	lock_mutex(control, &ck->lock);
 	while (42) {
-		cksem_wait(control, &control->cksum_worksem);
-		if (control->checksum.shutdown) {
-			cksem_post(control, &control->cksumsem);
-			break;
+		const uchar *src;
+		i64 pos = ck->done, n;
+
+		if (pos == ck->ready) {
+			if (ck->shutdown)
+				break;
+			cond_wait(control, &ck->cond, &ck->lock);
+			continue;
 		}
-		if (control->checksum.len > 0)
-			md5_process_bytes(control->checksum.buf, control->checksum.len,
-					  &control->ctx);
-		cksem_post(control, &control->cksumsem);
+		/* The source only changes once everything ready is done. */
+		n = MIN(ck->ready - pos, RUNZIP_MD5_BATCH);
+		if (ck->in_outbuf)
+			src = control->tmp_outbuf + (pos - ck->base);
+		else {
+			src = ck->buf + pos % ck->capacity;
+			n = MIN(n, ck->capacity - pos % ck->capacity);
+		}
+		unlock_mutex(control, &ck->lock);
+		md5_process_bytes(src, n, &control->ctx);
+		lock_mutex(control, &ck->lock);
+		ck->done = pos + n;
+		cond_broadcast(control, &ck->cond);
 	}
+	unlock_mutex(control, &ck->lock);
 	return NULL;
+}
+
+static void runzip_md5_ring(rzip_control *control)
+{
+	struct checksum *ck = &control->checksum;
+
+	ck->capacity = RUNZIP_MD5_RING;
+	ck->buf = malloc(ck->capacity);
+	if (unlikely(!ck->buf))
+		failure("Failed to allocate MD5 ring buffer\n");
 }
 
 static void runzip_md5_start(rzip_control *control)
 {
-	i64 cap = RUNZIP_MD5_CHUNK;
+	struct checksum *ck = &control->checksum;
 
-	round_to_page(&cap);
-	control->checksum.capacity = cap;
-	control->checksum.buf = malloc((size_t)cap);
-	control->checksum.fill_buf = malloc((size_t)cap);
-	if (unlikely(!control->checksum.buf || !control->checksum.fill_buf))
-		failure("Failed to allocate MD5 batch buffer\n");
-	control->checksum.len = 0;
-	control->checksum.shutdown = 0;
-	control->checksum.fill_len = 0;
-
-	cksem_init(control, &control->cksumsem);
-	cksem_post(control, &control->cksumsem);
-	cksem_init(control, &control->cksum_worksem);
+	ck->queued = ck->ready = ck->done = ck->done_seen = 0;
+	ck->shutdown = 0;
+	ck->buf = NULL;
+	/* Position 0 is the next byte written to tmp_outbuf */
+	ck->in_outbuf = !!TMP_OUTBUF;
+	ck->base = -control->out_ofs;
+	if (!ck->in_outbuf)
+		runzip_md5_ring(control);
+	if (unlikely(!init_mutex(control, &ck->lock) || pthread_cond_init(&ck->cond, NULL)))
+		failure("Failed to initialise MD5 worker lock\n");
 
 	if (unlikely(!create_pthread(control, &control->md5_thread, NULL,
 				     runzip_md5_worker, control)))
 		failure("Failed to start MD5 worker thread\n");
 }
 
-/* Hand off the filled buffer only after the worker releases its old one.
- * The producer can then fill the old buffer while the worker hashes. */
-static void runzip_md5_submit(rzip_control *control)
+/* Hand everything queued to the worker. */
+static void runzip_md5_publish(rzip_control *control)
 {
-	uchar *buf;
+	struct checksum *ck = &control->checksum;
 
-	cksem_wait(control, &control->cksumsem);
-	buf = control->checksum.buf;
-	control->checksum.buf = control->checksum.fill_buf;
-	control->checksum.fill_buf = buf;
-	control->checksum.len = control->checksum.fill_len;
-	control->checksum.fill_len = 0;
-	cksem_post(control, &control->cksum_worksem);
+	lock_mutex(control, &ck->lock);
+	ck->ready = ck->queued;
+	cond_broadcast(control, &ck->cond);
+	unlock_mutex(control, &ck->lock);
 }
 
-/* Flush any partial batch, wait for the worker to go idle, then join. */
+/* Wait until the worker has hashed everything before pos. */
+static void runzip_md5_wait(rzip_control *control, i64 pos)
+{
+	struct checksum *ck = &control->checksum;
+
+	if (ck->ready < ck->queued)
+		runzip_md5_publish(control);
+	lock_mutex(control, &ck->lock);
+	while (ck->done < pos)
+		cond_wait(control, &ck->cond, &ck->lock);
+	ck->done_seen = ck->done;
+	unlock_mutex(control, &ck->lock);
+}
+
+/* tmp_outbuf is about to be refilled from its start for the next chunk */
+static void runzip_md5_rebase(rzip_control *control)
+{
+	struct checksum *ck = &control->checksum;
+
+	if (!ck->in_outbuf)
+		return;
+	runzip_md5_wait(control, ck->queued);
+	lock_mutex(control, &ck->lock);
+	ck->base = ck->queued;
+	unlock_mutex(control, &ck->lock);
+}
+
+/* tmp_outbuf is being freed: finish hashing it, then copy from here on. */
+void runzip_md5_leave_outbuf(rzip_control *control)
+{
+	struct checksum *ck = &control->checksum;
+
+	if (!ck->in_outbuf)
+		return;
+	runzip_md5_wait(control, ck->queued);
+	runzip_md5_ring(control);
+	lock_mutex(control, &ck->lock);
+	ck->in_outbuf = 0;
+	unlock_mutex(control, &ck->lock);
+}
+
+/* Hash everything queued, then join the worker. */
 static void runzip_md5_stop(rzip_control *control)
 {
-	if (control->checksum.fill_len)
-		runzip_md5_submit(control);
+	struct checksum *ck = &control->checksum;
 
-	cksem_wait(control, &control->cksumsem);
-	control->checksum.shutdown = 1;
-	control->checksum.len = 0;
-	cksem_post(control, &control->cksum_worksem);
+	lock_mutex(control, &ck->lock);
+	ck->ready = ck->queued;
+	ck->shutdown = 1;
+	cond_broadcast(control, &ck->cond);
+	unlock_mutex(control, &ck->lock);
 	if (unlikely(!join_pthread(control, control->md5_thread, NULL)))
 		failure("Failed to join MD5 worker thread\n");
-	dealloc(control->checksum.buf);
-	dealloc(control->checksum.fill_buf);
-	control->checksum.capacity = 0;
-	control->checksum.buf = NULL;
-	control->checksum.fill_buf = NULL;
+	pthread_cond_destroy(&ck->cond);
+	pthread_mutex_destroy(&ck->lock);
+	ck->in_outbuf = 0;
+	dealloc(ck->buf);
+	ck->capacity = 0;
 }
 
-/* Append to the producer's buffer; submit full buffers to the worker. */
+/* Queue n bytes of output, which data points at. In tmp_outbuf they were
+ * just written in order after everything already queued. */
 static void runzip_md5_update(rzip_control *control, const uchar *data, i64 n)
 {
-	while (n > 0) {
-		i64 space = control->checksum.capacity - control->checksum.fill_len;
-		i64 c = MIN(n, space);
+	struct checksum *ck = &control->checksum;
 
-		memcpy(control->checksum.fill_buf + control->checksum.fill_len, data, (size_t)c);
-		control->checksum.fill_len += c;
+	if (ck->in_outbuf)
+		ck->queued += n;
+	else while (n > 0) {
+		i64 ofs = ck->queued % ck->capacity;
+		i64 c = MIN(MIN(n, ck->capacity - ofs), (i64)RUNZIP_MD5_BATCH);
+
+		/* Wait for the worker to free that part of the ring */
+		if (ck->queued + c - ck->capacity > ck->done_seen)
+			runzip_md5_wait(control, ck->queued + c - ck->capacity);
+		memcpy(ck->buf + ofs, data, (size_t)c);
+		ck->queued += c;
 		data += c;
 		n -= c;
-		if (control->checksum.fill_len == control->checksum.capacity)
-			runzip_md5_submit(control);
+		if (ck->queued - ck->ready >= RUNZIP_MD5_BATCH)
+			runzip_md5_publish(control);
 	}
+	if (ck->queued - ck->ready >= RUNZIP_MD5_BATCH)
+		runzip_md5_publish(control);
 }
 
 static inline void match_cksum(rzip_control *control, uint32 *cksum,
@@ -785,6 +864,8 @@ i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size)
 				runzip_md5_stop(control);
 			return -1;
 		}
+		if (md5_live)
+			runzip_md5_rebase(control);
 
 		if (TMP_INBUF)
 			clear_tmpinbuf(control);

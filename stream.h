@@ -29,6 +29,8 @@ bool join_pthread(rzip_control *control, pthread_t th, void **thread_return);
 bool init_mutex(rzip_control *control, pthread_mutex_t *mutex);
 bool unlock_mutex(rzip_control *control, pthread_mutex_t *mutex);
 bool lock_mutex(rzip_control *control, pthread_mutex_t *mutex);
+bool cond_wait(rzip_control *control, pthread_cond_t *cond, pthread_mutex_t *mutex);
+bool cond_broadcast(rzip_control *control, pthread_cond_t *cond);
 ssize_t write_all(rzip_control *control, void *buf, i64 len);
 ssize_t read_all(rzip_control *control, int fd, void *buf, i64 len);
 i64 get_readseek(rzip_control *control, int fd);

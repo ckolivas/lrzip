@@ -807,6 +807,8 @@ static bool open_tmpoutbuf(rzip_control *control, i64 expected_size)
  * maximum sizes of ram we can allocate */
 void close_tmpoutbuf(rzip_control *control)
 {
+	/* The decompression MD5 worker may still be reading it */
+	runzip_md5_leave_outbuf(control);
 	control->flags &= ~FLAG_TMP_OUTBUF;
 	dealloc(control->tmp_outbuf);
 	control->usable_ram = control->maxram += control->ramsize / 18;

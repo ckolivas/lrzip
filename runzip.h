@@ -23,5 +23,6 @@
 #include "lrzip_private.h"
 
 i64 runzip_fd(rzip_control *control, int fd_in, int fd_hist, i64 expected_size);
+void runzip_md5_leave_outbuf(rzip_control *control);
 
 #endif

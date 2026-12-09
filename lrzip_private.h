@@ -400,8 +400,15 @@ struct checksum {
 	i64 len;
 	i64 capacity;
 	int shutdown;
-	uchar *fill_buf;	/* separate producer buffer (decompress) */
+	uchar *fill_buf;	/* separate producer buffer (compress) */
 	i64 fill_len;
+	/* Decompression: output positions queued, handed to the worker and
+	 * hashed, hashed either in place in tmp_outbuf (whose first byte is
+	 * position base) or from a ring of capacity bytes in buf. */
+	i64 queued, ready, done, done_seen, base;
+	int in_outbuf;
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
 };
 
 /* Rolling hash tag: 32-bit is enough (hash_index is built from random()). */

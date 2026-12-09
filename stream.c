@@ -112,14 +112,14 @@ bool lock_mutex(rzip_control *control, pthread_mutex_t *mutex)
 	return true;
 }
 
-static bool cond_wait(rzip_control *control, pthread_cond_t *cond, pthread_mutex_t *mutex)
+bool cond_wait(rzip_control *control, pthread_cond_t *cond, pthread_mutex_t *mutex)
 {
 	if (unlikely(pthread_cond_wait(cond, mutex)))
 		fatal_return(("Failed to pthread_cond_wait\n"), false);
 	return true;
 }
 
-static bool cond_broadcast(rzip_control *control, pthread_cond_t *cond)
+bool cond_broadcast(rzip_control *control, pthread_cond_t *cond)
 {
 	if (unlikely(pthread_cond_broadcast(cond)))
 		fatal_return(("Failed to pthread_cond_broadcast\n"), false);
