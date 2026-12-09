@@ -90,12 +90,29 @@ void lrz_filter_convert_mem(uchar *buf, i64 len, int kind, bool encode)
 	lrz_filter_stream_conv(&fs, buf, len, true);
 }
 
+/* Fraction (permille) of aligned words that look like arm64 BL calls */
+static int arm64_bl_permille(const uchar *buf, i64 len)
+{
+	i64 words = len / 4, i, bl = 0;
+
+	if (!words)
+		return 0;
+	for (i = 0; i < len - 3; i += 4) {
+		/* BL: top 6 bits 100101 (0x94..0x97 in byte 3, LE) */
+		if ((buf[i + 3] & 0xFC) == 0x94)
+			bl++;
+	}
+	return (int)(bl * 1000 / words);
+}
+
 int lrz_filter_trial(rzip_control *control, uchar *sample_area, i64 avail)
 {
 	unsigned char props[5];
 	size_t prop_size = 5, plain_len, best_len, trial_len, sample;
 	int best = LRZ_FILTER_NONE, ret, i;
-	uchar *pristine, *copy, *out;
+	const uchar *pristine;
+	uchar *copy, *out;
+	bool has_x86, has_arm64;
 	i64 sample_ofs;
 
 	if (avail < (1 << 20))
@@ -103,16 +120,21 @@ int lrz_filter_trial(rzip_control *control, uchar *sample_area, i64 avail)
 
 	sample = MIN((size_t)avail, (size_t)(1 << 21));
 
-	pristine = malloc(sample);
 	copy = malloc(sample);
 	out = malloc(sample);
-	if (unlikely(!pristine || !copy || !out))
+	if (unlikely(!copy || !out))
 		goto out;
 
 	/* Sample from the middle, away from headers, 4 byte aligned so the
 	 * arm64 trial sees the same word phase as the full conversion. */
 	sample_ofs = ((avail - (i64)sample) / 2) & ~(i64)3;
-	memcpy(pristine, sample_area + sample_ofs, sample);
+	pristine = sample_area + sample_ofs;
+
+	/* Without an x86 branch opcode the conversion is an exact no-op, and
+	 * arm64 conversion only pays off at code-like BL density, the same
+	 * screen the chunk level probe uses. */
+	has_x86 = memchr(pristine, 0xe8, sample) || memchr(pristine, 0xe9, sample);
+	has_arm64 = arm64_bl_permille(pristine, (i64)sample) >= 18;
 
 	plain_len = sample;
 	ret = LzmaCompress(out, &plain_len, pristine, sample, props, &prop_size,
@@ -125,6 +147,9 @@ int lrz_filter_trial(rzip_control *control, uchar *sample_area, i64 avail)
 	best_len = plain_len - (plain_len / 64);
 
 	for (i = LRZ_FILTER_X86; i <= LRZ_FILTER_MAX; i++) {
+		if ((i == LRZ_FILTER_X86 && !has_x86) ||
+		    (i == LRZ_FILTER_ARM64 && !has_arm64))
+			continue;
 		memcpy(copy, pristine, sample);
 		lrz_filter_convert_mem(copy, sample, i, true);
 		trial_len = sample;
@@ -141,7 +166,6 @@ int lrz_filter_trial(rzip_control *control, uchar *sample_area, i64 avail)
 	print_maxverbose("Filter trial: plain %zu best %zu, chose filter %d\n",
 			 plain_len, best_len, best);
 out:
-	dealloc(pristine);
 	dealloc(copy);
 	dealloc(out);
 	return best;
@@ -242,21 +266,6 @@ static void dup_count_feed(uint32_t *tab, const uchar *buf, i64 len, i64 *dups)
 				tab[slot] = print;
 		}
 	}
-}
-
-/* Fraction (permille) of aligned words that look like arm64 BL calls */
-static int arm64_bl_permille(const uchar *buf, i64 len)
-{
-	i64 words = len / 4, i, bl = 0;
-
-	if (!words)
-		return 0;
-	for (i = 0; i < len - 3; i += 4) {
-		/* BL: top 6 bits 100101 (0x94..0x97 in byte 3, LE) */
-		if ((buf[i + 3] & 0xFC) == 0x94)
-			bl++;
-	}
-	return (int)(bl * 1000 / words);
 }
 
 int lrz_chunk_filter_pick(rzip_control *control, uchar *buf, i64 len)
