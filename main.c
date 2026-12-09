@@ -465,7 +465,7 @@ int main(int argc, char *argv[])
 	CrcGenerateTable();
 
 	/* Get Preloaded Defaults from lrzip.conf
-	 * Look in ., $HOME/.lrzip/, /etc/lrzip.
+	 * Look in $HOME/.lrzip/, then /etc/lrzip.
 	 * If LRZIP=NOCONFIG is set, then ignore config
 	 * If lrzip.conf sets a compression mode, options_file will be true.
 	 * This will allow for a test to permit an override of compression mode.
